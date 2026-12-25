@@ -206,6 +206,10 @@ class Workflow(unittest.TestCase):
             self.assertIn("timeout-minutes", text)
             self.assertNotIn("pull_request", text)
             self.assertNotRegex(text, r"run:.*\$\{\{")          # nothing from outside is pasted into a shell line
+            # an unquoted value with a colon and a space in it makes GitHub refuse the whole file (seen on the first push)
+            for line in text.splitlines():
+                v = re.match(r"\s*(?:- )?[\w-]+: +([^\s\"'\[{|>#].*)", line)
+                self.assertFalse(v and re.search(r":\s", v[1].split(" #")[0]), line)
         # one run at a time, only on main of this repo, and a red run always reports
         self.assertRegex(w, r"(?m)^concurrency:\n  group: publish\n  cancel-in-progress: false\n")
         self.assertRegex(w, r"(?m)^    if: github\.ref == 'refs/heads/main' && github\.event\.repository\.fork == false\n    runs-on")
