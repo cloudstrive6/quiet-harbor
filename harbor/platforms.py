@@ -113,6 +113,7 @@ def recent(stamp: str, r: dict, minutes: int) -> bool:
 # ================================================================ YouTube
 class YouTube(Platform):
     name = "youtube"
+    BROKEN = ("failed", "rejected", "deleted")
     _token = None
 
     def headers(self):
@@ -174,7 +175,9 @@ class YouTube(Platform):
         for x in self.get(YT + "/playlistItems", part="snippet", playlistId=self.uploads, maxResults=50).get("items", []):
             s = x["snippet"]
             if s.get("title") == item.meta["title"] and recent(s.get("publishedAt"), r, 10):
-                return s["resourceId"]["videoId"]
+                vid = s["resourceId"]["videoId"]
+                if (self.listed(vid) or {}).get("uploadStatus") not in self.BROKEN:
+                    return vid                      # a broken upload is still in the list, but it can never go out
         return None
 
     def upload(self, item, r, save) -> str:
@@ -220,7 +223,7 @@ class YouTube(Platform):
         s = None
         for _ in range(20):                         # flags and processing take a little while to read back
             s = self.listed(r["vid"])
-            if s and s.get("uploadStatus") in ("failed", "rejected", "deleted"):
+            if s and s.get("uploadStatus") in self.BROKEN:
                 for k in ("vid", "session"):
                     r.pop(k, None)
                 raise Refused
@@ -246,6 +249,10 @@ class YouTube(Platform):
                 return NOT
             r["vid"] = hit
         s = self.listed(r["vid"])
+        if s and s.get("uploadStatus") in self.BROKEN:
+            for k in ("vid", "session"):            # start over with a new upload
+                r.pop(k, None)
+            return NOT
         return UNKNOWN if not s else LIVE if s.get("privacyStatus") == "public" else NOT
 
     def verify(self, r):

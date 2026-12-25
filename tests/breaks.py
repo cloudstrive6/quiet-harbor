@@ -18,6 +18,15 @@ INTENT = "        self.save()                                 # the intent is on
 BREAKS = [
     ("a second try without asking", PUB, "        if r[\"tries\"] and seen != NOT:", "        if False:"),
     ("no search before the first try", PUB, "        if seen == LIVE:", "        if seen == LIVE and r[\"tries\"]:"),
+    ("first try without a search answer", PUB, "or (seen != NOT and not fresh)", ""),
+    ("old posts count", PLAT, ">= when(r[\"first_at\"]) - dt.timedelta(minutes=minutes)", "> when(\"2000-01-01T00:00:00Z\")"),
+    ("only the opening is compared", "harbor/core.py", ".strip().lower()", ".strip().lower()[:60]"),
+    ("same Facebook words allowed", PUB, ',\n                short_hash("f" + norm(c["facebook"]))]', "]"),
+    ("slot open again after a repair", PUB, ' and iso(slot) > self.S.get("repaired", "")', ""),
+    ("repair tells nobody", PUB, "        if new:\n", "        if False:\n"),
+    ("broken upload found again", PLAT, 'if (self.listed(vid) or {}).get("uploadStatus") not in self.BROKEN:', "if True:"),
+    ("broken upload kept", PLAT, '        if s and s.get("uploadStatus") in self.BROKEN:\n            for k in ("vid", "session"):            #', '        if False:\n            for k in ("vid", "session"):            #'),
+    ("item taken while it changes", "enqueue.py", 'if self.releases()[tag].get("name") != "hold":', "if False:"),
     ("intent not saved first", PUB, INTENT, '        r["tries"] -= 1; self.save(); r["tries"] += 1\n'),
     ("sent before the release is marked", PUB, "        self.mark(x)\n        log(\"trying\"", "        log(\"trying\""),
     ("older record accepted", PUB, 'if q["used"] - known(self.S):', "if False:"),
@@ -93,7 +102,7 @@ def one(b):
 if __name__ == "__main__":
     chosen = [b for b in BREAKS if not sys.argv[1:] or sys.argv[1] in b[0]]
     bad = 0
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 5)) as pool:
+    with ThreadPoolExecutor(min(3, os.cpu_count() or 1)) as pool:
         for name, said in (f.result() for f in as_completed([pool.submit(one, b) for b in chosen])):
             bad += not said.startswith("caught")
             print(f"{name}: {said}", flush=True)

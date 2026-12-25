@@ -257,8 +257,9 @@ class World:
         if not v:
             return self.j({"items": []})
         v["polls"] += 1
+        v["broken"] = v.get("broken") or self.bad.pop("yt_broken", None)
         return self.j({"items": [{"status": {"privacyStatus": v["status"]["privacyStatus"], "selfDeclaredMadeForKids": False,
-                      "madeForKids": bool(self.bad.get("kids")), "uploadStatus": "processed" if v["polls"] > 1 else "uploaded"}}]})
+                      "madeForKids": bool(self.bad.get("kids")), "uploadStatus": "failed" if v["broken"] else "processed" if v["polls"] > 1 else "uploaded"}}]})
 
     def public_yt(self, method, url, body, headers):
         assert "Authorization" not in headers

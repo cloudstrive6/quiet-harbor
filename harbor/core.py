@@ -44,7 +44,7 @@ another_run_active state_missing state_unreadable state_not_saved state_exists s
 item_unreadable release_is_public cover_set cover_not_set label_refused platform_code_error run_failed done
 ready on_hold days_left posted_total failed_total unsure_total minutes_to_next_slot resumed control_visible
 control_not_visible telegram_ok telegram_missing telegram_bad state_ok too_long_running github_refused
-record_behind queue_not_empty repaired nothing_to_catch_up backup_timer_opened
+record_behind queue_not_empty repaired counted_as_used nothing_to_catch_up backup_timer_opened
 """.split())
 
 
@@ -133,8 +133,8 @@ def known(s: dict) -> set:
 
 
 def norm(text: str) -> str:
-    """Caption without hashtags, case or spacing, first 60 characters: enough to tell our own posts apart."""
-    return re.sub(r"\s+", " ", re.sub(r"#\S+", " ", text or "")).strip().lower()[:60]
+    """The whole caption without hashtags, case or spacing. Never only its opening: a series shares those."""
+    return re.sub(r"\s+", " ", re.sub(r"#\S+", " ", text or "")).strip().lower()
 
 
 def short_hash(text: str) -> str:

@@ -416,7 +416,14 @@ class Lost(Base):
         with self.assertRaises(SystemExit) as e:
             w.add(40)
         self.assertNotIn("init", str(e.exception))
+        n = len(w.sent)
         self.assertEqual(w.cmd("repair"), 0)
+        self.assertEqual(len(w.sent), n + 1)        # says which one it took as posted
+        self.assertIn("1 video(s)", w.sent[-1])
+        self.assertIn(w.ids[0], w.sent[-1])
+        self.assertIn(w.ids[0][:6] + " counted_as_used", w.last)
+        w.cmd(at=SLOTS[2] + 30 * MIN)
+        self.one_each(w, [1])                       # this slot had begun before the repair, so it stays shut
         w.cmd(at=SLOTS[3])
         self.one_each(w, [1, 2])                    # goes on with the next one
 
@@ -540,6 +547,97 @@ class Rules(Base):
         w.hook = None
         w.cmd(at=SLOTS[0] + 20 * MIN)
         self.assertEqual(w.S["items"][w.ids[0]]["p"]["tiktok"]["state"], "posted")
+
+    def test_same_opening(self):
+        """Two captions that open the same way are two videos. The missed one is not taken for the other."""
+        w = self.world()
+        same = "The same calm opening line that every video of this series starts with. "
+        for i in range(1, 13):
+            m = meta(i)["captions"]
+            w.add(i, captions={p: same + m[p] for p in m})
+        w.bad["facebook"] = "login"
+        w.cmd(at=SLOTS[0])
+        w.cmd(at=SLOTS[0] + 190 * MIN)
+        w.bad.clear()
+        w.cmd(at=SLOTS[1])
+        self.assertEqual(w.live()["facebook"], [2])
+        w.cmd("catch-up")
+        self.one_each(w, [1, 2])
+        w = self.world(1)                           # but the very same Facebook words are refused
+        w.add(2, captions={**meta(2)["captions"], "facebook": meta(1)["captions"]["facebook"]})
+        w.cmd(at=SLOTS[0])
+        w.cmd(at=SLOTS[1])
+        self.assertIn("item_rejected", w.last)
+
+    def test_broken_youtube_upload_is_replaced(self):
+        w = self.world(12)
+        w.bad["yt_broken"] = 1
+        w.cmd(at=SLOTS[0])
+        self.assertEqual(w.live()["youtube"], [])
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.one_each(w, [1])
+        self.assertEqual(len(w.yt), 2)
+        # the same when the run dies before it could note the failure
+        w = self.world(12)
+        w.bad["yt_broken"] = 1
+
+        def look(n, m, u):
+            if any(v.get("broken") for v in w.yt.values()):
+                raise Crash
+        w.on_call = look
+        with self.assertRaises(Crash):
+            w.cmd(at=SLOTS[0])
+        w.on_call = None
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.one_each(w, [1])
+
+    def test_broken_youtube_upload_hides_nothing(self):
+        """A broken upload next to the good one, and no saved ids: the good one is found."""
+        w = self.world(12)
+        for k, more in (("good", {"public_times": 1}), ("bad", {"public_times": 0, "broken": True})):
+            w.yt[k] = {"title": meta(1)["title"], "at": iso(SLOTS[0]), "status": {"privacyStatus": "public" if k == "good" else "private"}, "polls": 5, **more}
+        w.cmd(at=SLOTS[0])
+        self.one_each(w, [1])
+        self.assertEqual(len(w.yt), 2)
+
+    def test_no_answer_no_first_try(self):
+        """An item that waited is only sent once the account has said that it is not there."""
+        w = self.world(12)
+        w.bad["instagram"] = "login"
+        w.cmd(at=SLOTS[0])
+        w.bad.clear()
+        w.hook = lambda n, m, u: Resp(500, {}, b"{}") if m == "GET" and "777002/media" in u else None
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.assertEqual((w.ig, w.S["items"][w.ids[0]]["p"]["instagram"]["tries"]), ({}, 0))
+        w.hook = None
+        w.cmd(at=SLOTS[0] + 41 * MIN)
+        self.one_each(w, [1])
+
+    def test_old_posts_do_not_count(self):
+        """The same words from long before the slot are another post."""
+        w = self.world(12)
+        old, m = iso(SLOTS[0] - dt.timedelta(days=30)), meta(1)
+        w.yt["ytold"] = {"title": m["title"], "at": old, "status": {"privacyStatus": "public"}, "public_times": 0, "polls": 5}
+        w.fb["551"] = {"text": gates.final_text(m, "facebook"), "at": old, "published": 1, "bytes": 1, "finish": 1, "polls": 0}
+        w.igm["igmold"] = {"caption": gates.final_text(m, "instagram"), "at": old}
+        w.ttm["old"] = {"caption": gates.final_text(m, "tiktok"), "at": old}
+        w.cmd(at=SLOTS[0])
+        self.assertNotIn("found_already_posted", w.last)
+        self.assertEqual(w.live(), {"youtube": [1], "facebook": [1, 1], "instagram": [1, 1], "tiktok": [1, 1]})
+
+    def test_item_taken_while_it_changes(self):
+        w = self.world(12)
+        real, r = w.gh, next(iter(w.rel.values()))
+
+        def gh(a, data=None):
+            out = real(a, data)
+            if a[1:3] == ["release", "upload"]:
+                r["name"] = "used"                  # a run takes it right now
+            return out
+        w.gh = gh
+        with self.assertRaises(SystemExit):
+            w.add(1, replace=True)
+        self.assertEqual(r["name"], "used")
 
     def test_tiktok_is_public(self):
         w = self.world(12)

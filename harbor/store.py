@@ -71,15 +71,17 @@ class Store:
     def empty(self, old) -> dict:
         return {"v": 2, "items": {}, "done": {}, "old": sorted(old), "n": {}, "refused": {}, "alerts": {}, "outbox": {}, "alive": iso(self.clock.now())}
 
-    def repair(self) -> None:
-        """After the record was lost or put back to an older one: every used release counts as posted, for ever."""
+    def repair(self) -> tuple[dict, list[str]]:
+        """After the record was lost or put back to an older one: every used release counts as posted, for ever.
+        Returns the record, not saved yet, and the ids it did not know, newest first."""
         s, self.sha = self._read()
-        used = self.queue()["used"]
-        if s is None:
-            s = self.empty(used)
-        else:
-            s["old"] = sorted({*s["old"], *(used - known(s))})
-        self.save(s)
+        q = self.queue()
+        s = s or self.empty([])
+        new = q["used"] - known(s)
+        s["old"] = sorted({*s["old"], *new})
+        s["repaired"] = iso(self.clock.now())       # a slot that had begun may have been used by one of them
+        age = {x["id"]: -x["n"] for x in q["items"]}
+        return s, sorted(new, key=lambda i: (age.get(i, 0), i))
 
     def save(self, s: dict, message: str = "state") -> None:
         text = json.dumps(s, sort_keys=True)

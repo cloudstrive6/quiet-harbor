@@ -41,6 +41,7 @@ WORDS = {
     "missed": "{n} slot(s) passed without a post.",
     "rejected": "\"{t}\" was refused and will not be posted: {why}.",
     "timer": "The last {n} slots were opened by GitHub's backup schedule. The outside timer looks dead.",
+    "repaired": "The record was repaired. {n} video(s) it did not know now count as posted: {ids}. Look whether each one is really on the accounts.",
     "public": "A queue release was made public. Make it a draft again now.",
     "broken": "A queue item could not be read, so it was passed over.",
 }
@@ -125,7 +126,8 @@ class Publisher:
     @staticmethod
     def texts(meta) -> list[str]:
         c = meta["captions"]
-        return [short_hash("t" + meta["title"].casefold()), short_hash("i" + norm(c["instagram"])), short_hash("k" + norm(c["tiktok"]))]
+        return [short_hash("t" + meta["title"].casefold()), short_hash("i" + norm(c["instagram"])), short_hash("k" + norm(c["tiktok"])),
+                short_hash("f" + norm(c["facebook"]))]
 
     # ------------------------------------------------------------ the tick
     def tick(self) -> int:
@@ -133,7 +135,7 @@ class Publisher:
         waiting, now = self.waiting(q["items"]), self.clock.now()
         slot = current_slot(self.cfg, now)
         in_time = now - slot <= LATE
-        is_open = in_time and not self.used(slot)
+        is_open = in_time and not self.used(slot) and iso(slot) > self.S.get("repaired", "")
         if not self.enabled:
             if now - when(self.S["alive"]) > ALIVE:
                 self.S["alive"] = iso(now)
@@ -532,6 +534,18 @@ class Publisher:
         if not self.enabled:
             log("switch_off_dry_run")
         return 0
+
+    def repair(self) -> int:
+        self.S, new = self.store.repair()
+        for i in new[:40]:
+            log("counted_as_used", i)
+        if new:
+            self.alert("repair-" + self.S["repaired"], "repaired", n=len(new), ids=", ".join(new[:40]) + (" and older ones" if new[40:] else ""))
+        self.save()
+        code = self.flush()
+        self.save()
+        log("repaired", n=len(new))
+        return code
 
     def resume_facebook(self) -> int:
         self.open()

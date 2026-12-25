@@ -28,13 +28,9 @@ def main(argv, env, http=None, clock=None) -> int:
             store.create()
             log("state_created")
             return 0
-        if cmd == "repair":
-            store.repair()
-            log("repaired")
-            return 0
         pub = Publisher(store, cfg, {k: env.get(k, "").strip() for k in SECRETS}, http, clock,
                         env.get("PUBLISH_ENABLED", "") == "yes", tg if all(tg) else None, env.get("GITHUB_EVENT_NAME", ""))
-        run = {"tick": pub.tick, "dry-run": pub.dry_run, "check": pub.check, "status": pub.status, "resume-facebook": pub.resume_facebook,
+        run = {"tick": pub.tick, "dry-run": pub.dry_run, "check": pub.check, "status": pub.status, "resume-facebook": pub.resume_facebook, "repair": pub.repair,
                "catch-up": lambda: pub.catch_up(env.get("PLATFORM", "").replace("all", ""))}
         if cmd not in run:
             print(__doc__)
