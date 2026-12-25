@@ -175,6 +175,15 @@ class Ticks(Base):
         self.assertEqual(w.cmd("crashed"), 0)
         self.assertEqual(len(w.sent), 1)
 
+    def test_unexpected_error_keeps_its_text(self):
+        w = self.world(1)
+
+        def hook(n, m, u):
+            raise RuntimeError("TITLEWORD ptSECRET signedlink")
+        w.hook = hook
+        self.assertEqual(w.cmd(at=SLOTS[0]), 1)
+        self.assertRegex(w.last, r"^run_failed \w+\.py \d+\n$")     # tearDown looks for the words
+
     def test_record_missing_or_wrong_key(self):
         w = self.world(1, init=True)
         keep = w.state
