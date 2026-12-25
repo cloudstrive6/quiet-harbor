@@ -1,0 +1,4 @@
+#!/bin/sh
+# Install: cp tools/pre-push .git/hooks/pre-push
+[ -x .venv/Scripts/python ] && exec .venv/Scripts/python tools/scan.py
+exec python3 tools/scan.py
