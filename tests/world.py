@@ -34,6 +34,10 @@ SECRETS = {"YT_CLIENT_ID": "cidSECRET", "YT_CLIENT_SECRET": "csSECRET", "YT_REFR
 TELEGRAM = {"TELEGRAM_BOT_TOKEN": "tgSECRET", "TELEGRAM_CHAT_ID": "777003"}
 PRIVATE = [*SECRETS.values(), *TELEGRAM.values(), KEY, "LABELWORD", "HandleWord", "Pageword", "igword", "Tokword", "TITLEWORD", "CAPWORD", "signedlink", TZ]
 GOOD = {"w": 1080, "h": 1920, "vcodec": "h264", "acodec": "aac", "fps": 30.0, "square": True, "rotated": False, "seconds": 30.0, "lufs": -14.1}
+# the page Facebook really gives a stranger for a reel it will not show (shortened): its scripts say "Unavailable" on every page
+SCRIPT = b'<html><head><style>.a{}</style><script>requireLazy({"enableLoadingUnavailableResources":true})</script></head><body>'
+HIDDEN = SCRIPT + b'<div class="_3i0o _50f7">Video unavailable</div><div class="_3i0p">This video may no longer exist, or you don&#039;t have permission to view it.</div>'
+UNCLEAR = SCRIPT + b"<div>Please wait</div>"
 JPG = b"\xff\xd8\xff" + b"cover"
 
 
@@ -55,7 +59,7 @@ class World:
         self.yt, self.sess, self.fb, self.ig, self.igm, self.tt, self.ttm = {}, {}, {}, {}, {}, {}, {}
         self.sent, self.log, self.fb_hidden, self.control_ok, self.bad = [], "", False, True, {}
         self.enabled, self.config, self.telegram = "yes", dict(CONFIG), telegram
-        self.on_call = None
+        self.on_call, self.trigger, self.platform, self.names = None, "workflow_dispatch", "all", []
         if init:
             assert self.cmd("init") == 0
 
@@ -72,6 +76,7 @@ class World:
 
     def env(self):
         return {"GITHUB_REPOSITORY": REPO, "GH_TOKEN": "ghSECRET", "STATE_KEY": KEY, "CONFIG": json.dumps(self.config), "PUBLISH_ENABLED": self.enabled,
+                "GITHUB_EVENT_NAME": self.trigger, "PLATFORM": self.platform,
                 **SECRETS, **(TELEGRAM if self.telegram else {})}
 
     def cmd(self, name="tick", at=None):
@@ -88,7 +93,7 @@ class World:
     def add(self, n, cover=True, video=None, replace=False, **kw):
         with tempfile.TemporaryDirectory() as t, redirect_stdout(io.StringIO()):
             v, c = Path(t) / "v.mp4", Path(t) / "c.jpg"
-            v.write_bytes(video or f"video {n}".encode() * 50)
+            v.write_bytes(b"\0\0\0\x08moov" + (video or f"video {n}".encode() * 50))
             c.write_bytes(JPG)
             return enqueue.Queue(REPO, Box(KEY), ["Famous Writer"], self.gh).add(v, meta(n, **kw), c if cover else None, replace=replace)
 
@@ -170,9 +175,19 @@ class World:
             for k in ("author", "committer"):
                 assert b[k]["date"].endswith("Z") and b[k]["name"] == "harbor-bot"
             self.state = base64.b64decode(b["content"])
-            self.state_sha = hashlib.sha1(self.state).hexdigest()
+            self.state_sha = hashlib.sha1(b"blob %d\0" % len(self.state) + self.state).hexdigest()
             self.commits.append(self.t)
+            self.names.append(b["message"])
+            self.grown = getattr(self, "grown", 0) + len(self.state)
             return self.j({"content": {"sha": self.state_sha}})
+        m = re.fullmatch(r"releases/(\d+)", path)
+        if method == "PATCH" and m:
+            if self.bad.get("mark"):
+                return self.j({}, 500)
+            b = json.loads(body)
+            assert b["draft"] is True
+            self.rel[int(m[1])]["name"] = b["name"]
+            return self.j(self.rel[int(m[1])])
         assert method == "GET", path
         if path == "releases":
             rows = sorted(self.rel.values(), key=lambda r: -r["id"])
@@ -234,6 +249,9 @@ class World:
             if b["status"]["privacyStatus"] == "public" and v["status"]["privacyStatus"] != "public":
                 v["public_times"] += 1
             v["status"] = dict(b["status"])
+            v.setdefault("puts", []).append(dict(b["status"]))
+            if self.bad.get("yt_label"):
+                b["status"].pop("containsSyntheticMedia")
             return self.j({"id": b["id"], "status": b["status"]})
         v = self.yt.get(q["id"])
         if not v:
@@ -260,10 +278,12 @@ class World:
             return self.j({"id": "777001", "name": "Pageword One"})
         if p == "777002":
             return self.j({"id": "777002", "username": "igword"})
+        if p == "777001/video_reels" and method == "GET":
+            return self.j({"data": [{"id": k, "description": v["text"], "created_time": v["at"].replace("Z", "+0000")} for k, v in list(self.fb.items())[::-1][:25] if v["published"]]})
         if p == "777001/video_reels":
             if d["upload_phase"] == "start":
                 k = f"55{self.new()}"
-                self.fb[k] = {"bytes": 0, "published": 0, "text": "", "finish": 0, "polls": 0}
+                self.fb[k] = {"bytes": 0, "published": 0, "text": "", "finish": 0, "polls": 0, "at": iso(self.t)}
                 return self.j({"video_id": k})
             v = self.fb[d["video_id"]]
             if self.bad.get("fb_label") and d.get("is_ai_generated"):
@@ -295,7 +315,7 @@ class World:
             return self.j({"status_code": "PUBLISHED" if c["media"] else "FINISHED" if c["polls"] > 1 else "IN_PROGRESS"})
         v = self.fb[p]
         v["polls"] += 1
-        if v["finish"] and v["polls"] % 2 == 0:
+        if v["finish"] and v["polls"] % 2 == 0 and not self.bad.get("fb_slow"):
             v["published"] = 1
         return self.j({"status": {"video_status": "ready" if v["published"] else "processing",
                                   "uploading_phase": {"status": "complete" if v["bytes"] else "not_started", "bytes_transferred": v["bytes"]},
@@ -310,7 +330,7 @@ class World:
         assert "Authorization" not in headers
         k = re.search(r"reel%2F(\d+)", url)[1]
         ok = self.control_ok if k == "999" else not self.fb_hidden and self.fb[k]["published"]
-        return Resp(200, {}, b'"hd_src":"https:\\/\\/v.example\\/a.mp4"' if ok else b"<div>Video Unavailable</div>")
+        return Resp(200, {}, b'"hd_src":"https:\\/\\/v.example\\/a.mp4"' if ok else UNCLEAR if self.bad.get("fb_page") else HIDDEN)
 
     def pfm(self, method, url, body, headers):
         p = urllib.parse.urlparse(url)
@@ -339,6 +359,8 @@ class World:
                 return self.j({"data": []})
             ok = q["post_id"] in self.ttm and not self.bad.get("tt_false_fail")
             return self.j({"data": [{"success": ok, "error": None if ok else "CAPWORD", "platform_data": {"url": "https://www.tiktok.com/x"}}]})
+        if self.bad.get("tt_lag"):
+            return self.j({"data": []})
         return self.j({"data": [{"caption": m["caption"], "posted_at": m["at"], "platform_url": "https://www.tiktok.com/x"} for m in self.ttm.values()]})
 
     def pfm_store(self, method, url, body, headers):

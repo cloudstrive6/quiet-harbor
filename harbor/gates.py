@@ -85,6 +85,23 @@ def measure(path) -> dict:
             "seconds": int(d[1]) * 3600 + int(d[2]) * 60 + float(d[3]), "lufs": float(loud[-1]) if loud else None}
 
 
+def streamable(path) -> bool:
+    """The index (moov) comes before the picture data, so a platform can start reading at once."""
+    size, at = Path(path).stat().st_size, 0
+    with open(path, "rb") as f:
+        while at + 8 <= size:
+            f.seek(at)
+            head = f.read(16)
+            n, kind = int.from_bytes(head[:4], "big"), head[4:8]
+            if kind in (b"moov", b"mdat"):
+                return kind == b"moov"
+            n = int.from_bytes(head[8:16], "big") if n == 1 else n
+            if n < 8:
+                return False
+            at += n
+    return False
+
+
 def file_problems(video, cover=None, measured: dict | None = None) -> list[str]:
     if Path(video).stat().st_size > MAX_VIDEO:
         return ["file_too_big"]
@@ -97,8 +114,10 @@ def file_problems(video, cover=None, measured: dict | None = None) -> list[str]:
         bad.append("not_1080x1920")
     if not MIN_SECONDS <= m["seconds"] < MAX_SECONDS:
         bad.append("length")
-    if m["vcodec"] != "h264" or not 23 <= m["fps"] <= 60:
+    if m["vcodec"] != "h264" or not 24 <= m["fps"] <= 60:      # Facebook takes no less than 24
         bad.append("video_format")
+    if not streamable(video):
+        bad.append("index_not_first")
     if m["acodec"] != "aac" or m["lufs"] is None:
         bad.append("no_audio" if not m["acodec"] else "audio_format")
     elif not abs(m["lufs"] - LUFS) <= LUFS_TOL:

@@ -5,13 +5,16 @@ knows). Every id is saved the moment it exists, and a second try goes on with th
   YouTube    uploads a private video, then makes that same video public
   Facebook   finishes that same reel
   Instagram  publishes that same container
-  TikTok     has no such step, so the post carries our item id and is looked up by it before any second try
-`r` is this platform's saved record for the item; `save` writes it.
+  TikTok     has no such step, so the post carries our item id, is looked up by it, and is never sent again once it has an id
+`r` is this platform's saved record for the item; `save` writes it, and is called right before each step that cannot be
+undone. lookup() also searches the account by our own words, in case the record itself was lost.
 """
 from __future__ import annotations
 
 import datetime as dt
+import html
 import json
+import re
 import urllib.parse
 
 from .core import norm, when
@@ -23,7 +26,7 @@ RUPLOAD = "https://rupload.facebook.com/video-upload/v24.0"
 YT = "https://www.googleapis.com/youtube/v3"
 YT_UP = "https://www.googleapis.com/upload/youtube/v3"
 PFM = "https://api.postforme.dev/v1"
-LIVE, NOT, UNKNOWN = "live", "not", "unknown"
+LIVE, NOT, UNKNOWN, DOUBT = "live", "not", "unknown", "doubt"
 
 
 class Refused(Exception):
@@ -32,6 +35,10 @@ class Refused(Exception):
 
 class Unsure(Exception):
     pass
+
+
+class Doubt(Exception):
+    """A person has to look. Never tried again by itself."""
 
 
 class LoginBad(Exception):
@@ -91,7 +98,7 @@ class Platform:
     def page(self, url):
         """A public page as a stranger sees it: no login is sent."""
         try:
-            return self.http("GET", url, {}, None, 60)
+            return self.http("GET", url, {"Accept-Language": "en-US,en;q=0.9"}, None, 60)
         except NetError:
             return None
 
@@ -100,7 +107,7 @@ class Platform:
 
 
 def recent(stamp: str, r: dict, minutes: int) -> bool:
-    return bool(stamp) and when(stamp) >= when(r["first_at"]) - dt.timedelta(minutes=minutes)
+    return bool(stamp) and when(stamp.replace("+0000", "+00:00")) >= when(r["first_at"]) - dt.timedelta(minutes=minutes)
 
 
 # ================================================================ YouTube
@@ -206,8 +213,7 @@ class YouTube(Platform):
 
     def post(self, item, r, save):
         if not r.get("vid"):
-            r["vid"] = self.upload(item, r, save)
-            save()
+            r["vid"] = self.upload(item, r, save)   # a crash here costs nothing: the saved session knows the id
         got = self.post_json("PUT", YT + "/videos?part=status", {"id": r["vid"], "status": self.status_body(item, "private")})
         if item.meta["youtube_altered_content"] and got.get("status", {}).get("containsSyntheticMedia") is not True:
             raise Refused                           # the label must be on before anyone can see it
@@ -234,9 +240,7 @@ class YouTube(Platform):
 
     def lookup(self, item, r):
         if not r.get("vid"):
-            if not r.get("session"):
-                return NOT                          # the session is saved before a single byte is sent
-            got = self.session(r, item.video.stat().st_size)
+            got = self.session(r, item.video.stat().st_size) if r.get("session") else None
             hit = got if isinstance(got, str) else self.find(item, r) if got is None else None
             if not hit:
                 return NOT
@@ -309,8 +313,7 @@ class Facebook(Meta):
                 held = False
         page = self.secret("META_PAGE_ID")
         if not r.get("vid"):
-            r["vid"] = str(self.post_form(f"{GRAPH}/{page}/video_reels", {"upload_phase": "start"})["video_id"])
-            save()
+            r["vid"] = str(self.post_form(f"{GRAPH}/{page}/video_reels", {"upload_phase": "start"})["video_id"])       # unpublished, so a lost id costs nothing
         if not held:
             data = item.video.read_bytes()
             self.judge(self.send("POST", f"{RUPLOAD}/{r['vid']}", data, {"Authorization": "OAuth " + self.secret("META_PAGE_ACCESS_TOKEN"),
@@ -335,7 +338,6 @@ class Facebook(Meta):
                 r["nolabel"] = True                 # the next try goes without the label and the owner is told
             raise
         r["accepted"] = True
-        save()
         for _ in range(30):
             st = self.state(r["vid"])[0]
             if st == "published":
@@ -347,7 +349,12 @@ class Facebook(Meta):
 
     def lookup(self, item, r):
         if not r.get("vid"):
-            return NOT
+            for v in self.get(f"{GRAPH}/{self.secret('META_PAGE_ID')}/video_reels", fields="id,description,created_time", limit=25).get("data", []):
+                if norm(v.get("description")) == norm(item.text("facebook")) and recent(v.get("created_time"), r, 10):
+                    r["vid"], r["accepted"] = str(v["id"]), True        # it has our words, so it was finished
+                    break
+            else:
+                return NOT
         st = self.state(r["vid"])[0]
         if st == "published":
             return LIVE
@@ -364,7 +371,12 @@ class Facebook(Meta):
         if not p or p.status != 200:
             return "unclear"
         t = p.body.decode("utf-8", "replace")
-        return "visible" if ".mp4" in t else "hidden" if "unavailable" in t.lower() else "unclear"
+        if ".mp4" in t:
+            return "visible"
+        # words a person would read: Facebook's own scripts on every page also say "Unavailable"
+        seen = re.sub(r"(?is)<(script|style|noscript|template)\b.*?</\1\s*>|<!--.*?-->|<[^>]*>", " ", t)
+        seen = re.sub(r"\s+", " ", html.unescape(seen).replace("\u2019", "'")).lower()
+        return "hidden" if re.search(r"video unavailable|this video may no longer exist|this content isn't available", seen) else "unclear"
 
     def verify(self, r):
         """True, False, or "hidden" when a known public reel loads for a stranger and ours does not."""
@@ -372,8 +384,9 @@ class Facebook(Meta):
         mine = self.stranger(f"https://www.facebook.com/reel/{r['vid']}/")
         if ok and mine == "visible":
             return True
-        if mine == "hidden" and self.stranger(self.cfg["fb_control_url"]) == "visible":
-            return "hidden"
+        if ok and mine == "hidden" and self.stranger(self.cfg["fb_control_url"]) == "visible" \
+                and self.stranger(f"https://www.facebook.com/reel/{r['vid']}/") == "hidden":
+            return "hidden"                         # hidden, control fine, still hidden
         return False
 
     def cover(self, item, r):
@@ -396,7 +409,7 @@ class Instagram(Meta):
 
     def find(self, item, r):
         for m in self.get(f"{GRAPH}/{self.secret('META_IG_USER_ID')}/media", fields="id,caption,timestamp", limit=25).get("data", []):
-            if norm(m.get("caption")) == norm(item.text("instagram")) and recent(m.get("timestamp", "").replace("+0000", "+00:00"), r, 10):
+            if norm(m.get("caption")) == norm(item.text("instagram")) and recent(m.get("timestamp"), r, 10):
                 return m["id"]
         return None
 
@@ -440,8 +453,7 @@ class Instagram(Meta):
                     return self.done(item, r)
                 r.pop("cid")
         if not r.get("cid"):
-            r["cid"] = self.container(item, r)
-            save()
+            r["cid"] = self.container(item, r)      # not a post yet, so a lost id costs nothing
         for _ in range(60):
             st = self.state(r["cid"])
             if st == "PUBLISHED":
@@ -469,7 +481,8 @@ class Instagram(Meta):
 
     def lookup(self, item, r):
         if not r.get("cid"):
-            return NOT
+            r["vid"] = self.find(item, r)
+            return LIVE if r["vid"] else NOT
         st = self.state(r["cid"])
         if st == "PUBLISHED" or (r.get("finishing") and self.find(item, r)):
             self.done(item, r)
@@ -539,7 +552,6 @@ class TikTok(Platform):
             raise Refused from None
         if a.status not in (200, 201, 204):
             raise Refused
-        r.pop("vid", None)
         p = self.post_json("POST", PFM + "/social-posts", {
             "caption": item.text("tiktok"), "social_accounts": [self.account], "external_id": item.id,
             "media": [{"url": u["media_url"], "thumbnail_timestamp_ms": 1000}],
@@ -555,7 +567,7 @@ class TikTok(Platform):
             if st == NOT:
                 if self.on_feed(item, r):
                     return
-                raise Refused
+                raise Doubt                         # "failed" is not proof, and the account's list can lag for long
             self.clock.sleep(15)
         raise Unsure
 
@@ -569,7 +581,7 @@ class TikTok(Platform):
                 return LIVE
         if self.on_feed(item, r):
             return LIVE
-        return UNKNOWN if any(st == UNKNOWN for st, _ in seen.values()) else NOT
+        return NOT if not seen else UNKNOWN if any(st == UNKNOWN for st, _ in seen.values()) else DOUBT
 
     def verify(self, r):
         return self.result(r["vid"])[0] == LIVE if r.get("vid") else bool(r.get("url"))

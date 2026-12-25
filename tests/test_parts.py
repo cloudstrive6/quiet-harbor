@@ -13,6 +13,7 @@ from world import CONFIG, JPG, SECRETS
 import push_secrets
 from harbor import gates, net
 from harbor.core import EVENTS, log
+from harbor.publisher import BUDGET
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,13 +29,13 @@ class Media(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def make(self, name, size="1080x1920", seconds=4, volume="-11dB", audio=True, vcodec="libx264"):
+    def make(self, name, size="1080x1920", seconds=4, volume="-11dB", audio=True, vcodec="libx264", rate=24, flags="+faststart"):
         import imageio_ffmpeg
         p = self.dir / (name + ".mp4")
         a = ["-f", "lavfi", "-i", f"sine=1000:d={seconds}"] if audio else []
         b = ["-af", f"volume={volume}", "-c:a", "aac", "-ac", "2"] if audio else []
-        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s={size}:r=24:d={seconds}", *a,
-                        "-c:v", vcodec, "-preset" if vcodec == "libx264" else "-q:v", "ultrafast" if vcodec == "libx264" else "9", "-pix_fmt", "yuv420p", *b, str(p)], check=True)
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s={size}:r={rate}:d={seconds}", *a,
+                        "-c:v", vcodec, "-preset" if vcodec == "libx264" else "-q:v", "ultrafast" if vcodec == "libx264" else "9", "-pix_fmt", "yuv420p", *b, "-movflags", flags, str(p)], check=True)
         return p
 
     def tuned(self, name, target, **kw):
@@ -50,9 +51,10 @@ class Media(unittest.TestCase):
         self.assertAlmostEqual(m["seconds"], 4, delta=0.1)
         self.assertEqual(gates.file_problems(good), [])
         cases = {"loudness": self.tuned("quiet", -20.0), "not_1080x1920": self.tuned("wide", -14.0, size="1920x1080"), "no_audio": self.make("mute", audio=False),
-                 "length": self.tuned("long", -14.0, seconds=60), "video_format": self.tuned("old", -14.0, vcodec="mpeg4")}
+                 "length": self.tuned("long", -14.0, seconds=60), "video_format": self.tuned("old", -14.0, vcodec="mpeg4"), "index_not_first": self.tuned("tail", -14.0, flags="0")}
         for word, f in cases.items():
             self.assertEqual(gates.file_problems(f), [word])
+        self.assertEqual(gates.file_problems(self.tuned("slow", -14.0, rate=23)), ["video_format"])       # Facebook wants 24
         silent = self.make("silent", volume="-120dB")
         self.assertEqual(gates.file_problems(silent), ["loudness"])
         cut = self.dir / "cut.mp4"
@@ -140,7 +142,14 @@ class Privacy(unittest.TestCase):
         vault = {"V/" + k: v for k, v in SECRETS.items()}
         sent, out = {}, io.StringIO()
 
+        remote = ["https://github.com/o/r.git"]
+        listing = [0]
+
         def run(args, data=None):
+            if args[0] == "git":
+                return (0, remote[0].encode()) if remote[0] else (2, b"")
+            if args[2] == "list" and listing[0]:
+                return 1, b""
             if args[2] == "set":
                 sent[args[3]] = data.decode()
                 self.assertFalse(any(v in " ".join(args) for v in vault.values()))
@@ -155,6 +164,29 @@ class Privacy(unittest.TestCase):
             go(True)
         self.assertEqual(sent, {**SECRETS, "STATE_KEY": key, "CONFIG": sent["CONFIG"]})
         self.assertEqual(json.loads(sent["CONFIG"]), CONFIG)
+        with redirect_stdout(out):
+            # the key on the repo is never replaced: not by another key here, not by a new one
+            kept, vault["V/STATE_KEY"] = vault["V/STATE_KEY"], "another"
+            go(True)
+            self.assertEqual(sent["STATE_KEY"], key)
+            sent["CONFIG"] = "untouched"
+            del vault["V/STATE_KEY"]
+            with self.assertRaises(SystemExit):
+                go(True)
+            self.assertEqual((sent["STATE_KEY"], sent["CONFIG"], "V/STATE_KEY" in vault), (key, "untouched", False))
+            vault["V/STATE_KEY"] = kept
+            listing[0] = 1
+            with self.assertRaises(SystemExit):
+                go(True)
+            listing[0] = 0
+            for url in ("https://github.com/o/other.git", "https://github.com/x/r", "", "https://example.com/o/r", "git" + "@github.com:o/r2.git"):
+                remote[0] = url
+                with self.assertRaises(SystemExit):
+                    go(True)
+            self.assertEqual(sent["CONFIG"], "untouched")
+            remote[0] = "git" + "@github.com:O/R.git"
+            go(True)
+            self.assertNotEqual(sent["CONFIG"], "untouched")
         for v in [*vault.values(), "LABELWORD"]:
             self.assertNotIn(v, out.getvalue())
         del vault["V/YT_REFRESH_TOKEN"]
@@ -174,7 +206,16 @@ class Workflow(unittest.TestCase):
             self.assertIn("timeout-minutes", text)
             self.assertNotIn("pull_request", text)
             self.assertNotRegex(text, r"run:.*\$\{\{")          # nothing from outside is pasted into a shell line
-        self.assertIn("cancel-in-progress: false", w)
+        # one run at a time, only on main of this repo, and a red run always reports
+        self.assertRegex(w, r"(?m)^concurrency:\n  group: publish\n  cancel-in-progress: false\n")
+        self.assertRegex(w, r"(?m)^    if: github\.ref == 'refs/heads/main' && github\.event\.repository\.fork == false\n    runs-on")
+        self.assertRegex(w, r"(?m)^      - name: Report a failed run\n        if: failure\(\)\n        run: python3 -m harbor crashed\n")
+        self.assertNotIn("continue-on-error", w)
+        job, step = int(re.search(r"(?m)^    timeout-minutes: (\d+)", w)[1]), re.search(r"- name: Run\n        timeout-minutes: (\d+)", w)
+        self.assertTrue(step and BUDGET.total_seconds() / 60 + 10 <= int(step[1]) <= job - 5)       # a hung run still reaches the report
+        commands = re.search(r"default: tick\n\s+options: \[(.*)\]", w)[1].split(", ")
+        import harbor.__main__ as m
+        self.assertEqual(sorted(commands), sorted(set(re.findall(r"[a-z-]+", m.__doc__.split("harbor", 1)[1])) - {"crashed"}))
         self.assertIn("vars.PUBLISH_ENABLED", w)
         self.assertEqual(w.count("contents: write"), 1)
         for k in [*push_secrets.SECRETS, *push_secrets.OPTIONAL, "STATE_KEY", "CONFIG"]:

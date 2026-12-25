@@ -1,4 +1,4 @@
-"""python -m harbor tick | dry-run | check | status | init | resume-facebook | crashed"""
+"""python -m harbor tick | dry-run | check | status | init | repair | resume-facebook | catch-up | crashed"""
 from __future__ import annotations
 
 import os
@@ -28,9 +28,14 @@ def main(argv, env, http=None, clock=None) -> int:
             store.create()
             log("state_created")
             return 0
+        if cmd == "repair":
+            store.repair()
+            log("repaired")
+            return 0
         pub = Publisher(store, cfg, {k: env.get(k, "").strip() for k in SECRETS}, http, clock,
-                        env.get("PUBLISH_ENABLED", "") == "yes", tg if all(tg) else None)
-        run = {"tick": pub.tick, "dry-run": pub.dry_run, "check": pub.check, "status": pub.status, "resume-facebook": pub.resume_facebook}
+                        env.get("PUBLISH_ENABLED", "") == "yes", tg if all(tg) else None, env.get("GITHUB_EVENT_NAME", ""))
+        run = {"tick": pub.tick, "dry-run": pub.dry_run, "check": pub.check, "status": pub.status, "resume-facebook": pub.resume_facebook,
+               "catch-up": lambda: pub.catch_up(env.get("PLATFORM", "").replace("all", ""))}
         if cmd not in run:
             print(__doc__)
             return 2

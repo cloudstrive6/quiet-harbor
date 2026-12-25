@@ -6,11 +6,13 @@ import hashlib
 import json
 import re
 import time
+import zlib
 from zoneinfo import ZoneInfo
 
 UTC = dt.timezone.utc
 PLATFORMS = ("youtube", "facebook", "instagram", "tiktok")
-LATE = dt.timedelta(hours=3)            # a slot may be used up to this long after it starts
+LATE = dt.timedelta(hours=3)            # a slot may be claimed up to this long after it starts
+POST_FOR = dt.timedelta(hours=3)        # and from the claim, posting gets this long of its own
 MAX_TRIES = 2                           # per platform per item, for ever
 LOW_STOCK = 9                           # three days at three a day
 SECRETS = ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN", "META_PAGE_ACCESS_TOKEN", "META_PAGE_ID",
@@ -42,6 +44,7 @@ another_run_active state_missing state_unreadable state_not_saved state_exists s
 item_unreadable release_is_public cover_set cover_not_set label_refused platform_code_error run_failed done
 ready on_hold days_left posted_total failed_total unsure_total minutes_to_next_slot resumed control_visible
 control_not_visible telegram_ok telegram_missing telegram_bad state_ok too_long_running github_refused
+record_behind queue_not_empty repaired nothing_to_catch_up backup_timer_opened
 """.split())
 
 
@@ -115,13 +118,18 @@ class Box:
             raise Stop("missing_secret") from None
 
     def seal(self, obj) -> bytes:
-        return self.f.encrypt(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode())
+        return self.f.encrypt(zlib.compress(json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(), 9))
 
     def open(self, data: bytes):
         try:
-            return json.loads(self.f.decrypt(data.strip()))
+            return json.loads(zlib.decompress(self.f.decrypt(data.strip())))
         except Exception:
             raise Stop("state_unreadable") from None
+
+
+def known(s: dict) -> set:
+    """Every item the record has ever started."""
+    return {*s["items"], *s["done"], *s["old"]}
 
 
 def norm(text: str) -> str:

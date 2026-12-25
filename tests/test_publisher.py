@@ -400,6 +400,315 @@ class Faults(Base):
         self.assertTrue(any("not posted in time" in t for t in w.sent))
 
 
+class Lost(Base):
+    """The record is lost, or an older one is put back. No video may go out again."""
+
+    def test_lost_record(self):
+        w = self.world(12)
+        w.cmd(at=SLOTS[0])
+        w.state = w.state_sha = None
+        for slot in SLOTS[1:3]:
+            self.assertEqual(w.cmd(at=slot), 1)
+        self.assertIn("state_missing", w.last)
+        self.assertEqual(w.cmd("init"), 1)          # the queue shows that there was a record
+        self.assertIn("queue_not_empty", w.last)
+        self.assertIsNone(w.state)
+        with self.assertRaises(SystemExit) as e:
+            w.add(40)
+        self.assertNotIn("init", str(e.exception))
+        self.assertEqual(w.cmd("repair"), 0)
+        w.cmd(at=SLOTS[3])
+        self.one_each(w, [1, 2])                    # goes on with the next one
+
+    def test_older_record(self):
+        """Put back the record as it was after every single save of the first two slots."""
+        probe, kept = self.world(12), []
+        probe.on_call = lambda n, m, u: kept.append(probe.state) if probe.state not in kept else None
+        probe.cmd(at=SLOTS[0])
+        probe.cmd(at=SLOTS[0] + 20 * MIN)
+        probe.cmd(at=SLOTS[1])
+        self.assertGreater(len(kept), 10)
+        stopped = 0
+        for old in kept:
+            w = self.world(12)
+            for s in (SLOTS[0], SLOTS[0] + 20 * MIN, SLOTS[1]):
+                w.cmd(at=s)
+            self.one_each(w, [1, 2])
+            w.state = old
+            w.state_sha = "older"
+            code = w.cmd(at=SLOTS[1] + 40 * MIN)
+            stopped += code == 1 and "record_behind" in w.last
+            self.one_each(w, [1, 2])
+            self.assertEqual(w.cmd("repair"), 0)
+            w.cmd(at=SLOTS[2])
+            w.cmd(at=SLOTS[2] + 20 * MIN)
+            self.one_each(w, [1, 2, 3])
+        self.assertGreater(stopped, 8)
+
+    def test_marks_too(self):
+        """Even with the marks gone as well, the accounts themselves are searched first."""
+        w = self.world(12)
+        fresh = w.state, w.state_sha
+        w.cmd(at=SLOTS[0])
+        w.state, w.state_sha = fresh
+        for r in w.rel.values():
+            r["name"] = "ready"
+        w.cmd(at=SLOTS[0] + 30 * MIN)
+        self.one_each(w, [1])
+        self.assertEqual(w.last.count("found_already_posted"), 4)
+
+    def test_marked_before_sending(self):
+        w = self.world(12)
+        w.bad["mark"] = 1
+        self.assertEqual(w.cmd(at=SLOTS[0]), 1)
+        self.assertFalse(w.yt or w.fb or w.ig or w.tt or w.sess)
+        w.bad.clear()
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.one_each(w, [1])
+        self.assertEqual([r["name"] for r in w.rel.values()], ["used"] + ["ready"] * 11)
+
+    def test_used_item_is_not_queued_again(self):
+        w = self.world(12)
+        w.cmd(at=SLOTS[0])
+        w.state = Box(KEY).seal({**w.S, "items": {}})
+        with self.assertRaises(SystemExit):
+            w.add(1, replace=True)
+        self.assertEqual(next(iter(w.rel.values()))["name"], "used")
+
+    def test_same_moment(self):
+        """Another run's write is never taken for ours, even with the same words in the same second."""
+        w = self.world(12)
+        from harbor.store import Store
+        a, b = (Store(w.http, "someone/some-repo", "x", Box(KEY), w) for _ in "ab")
+        s = a.load()
+        b.load()
+        s["n"] = {"x": 1}
+        a.save(s)
+        with self.assertRaises(Stop):
+            b.save(s)
+
+
+class Rules(Base):
+    """One test per rule a later edit could quietly remove."""
+
+    def settle(self, w, slot=0):
+        for m in (20, 41, 71, 101, 131, 161):
+            w.cmd(at=SLOTS[slot] + m * MIN)
+
+    def test_late_claim_gets_its_time(self):
+        w = self.world(12)
+        w.bad.update(instagram="refuse")
+        w.cmd(at=SLOTS[0] + 175 * MIN)
+        w.bad.clear()
+        w.cmd(at=SLOTS[0] + 200 * MIN)
+        self.one_each(w, [1])
+        self.assertFalse(any("not posted in time" in t for t in w.sent))
+
+    def test_failed_but_live_on_tiktok_with_a_slow_list(self):
+        w = self.world(12)
+        w.bad.update(tt_false_fail=1, tt_lag=1)
+        w.cmd(at=SLOTS[0])
+        self.assertEqual(w.S["items"][w.ids[0]]["p"]["tiktok"]["state"], "unsure")     # a person is told at once
+        self.settle(w)
+        self.assertEqual((len(w.tt), w.live()["tiktok"]), (1, [1]))
+        r = w.S["items"][w.ids[0]]["p"]["tiktok"]
+        self.assertEqual((r["state"], r["tries"]), ("unsure", 1))
+        self.assertEqual(sum("Tiktok: nobody can tell" in t for t in w.sent), 1)
+        # the same when the run dies right after the post was made
+        w = self.world(12)
+        w.bad.update(tt_false_fail=1, tt_lag=1)
+        w.hook = lambda n, m, u: "die-after" if m == "POST" and u.endswith("/social-posts") else None
+        with self.assertRaises(Crash):
+            w.cmd(at=SLOTS[0])
+        w.hook = None
+        self.settle(w)
+        self.assertEqual(len(w.tt), 1)
+        self.assertEqual(w.S["items"][w.ids[0]]["p"]["tiktok"]["state"], "unsure")
+
+    def test_tiktok_list_is_asked(self):
+        """Reported as failed, seen on the account: it counts as posted, now and on a later look."""
+        w = self.world(12)
+        w.bad["tt_false_fail"] = 1
+        w.cmd(at=SLOTS[0])
+        r = w.S["items"][w.ids[0]]["p"]["tiktok"]
+        self.assertEqual((r["state"], r["tries"]), ("posted", 1))
+        w = self.world(12)
+        w.bad["tt_false_fail"] = 1
+        w.hook = lambda n, m, u: "die-after" if m == "POST" and u.endswith("/social-posts") else None
+        with self.assertRaises(Crash):
+            w.cmd(at=SLOTS[0])
+        w.hook = None
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.assertEqual(w.S["items"][w.ids[0]]["p"]["tiktok"]["state"], "posted")
+
+    def test_tiktok_is_public(self):
+        w = self.world(12)
+        w.cmd(at=SLOTS[0])
+        t = next(iter(w.tt.values()))["platform_configurations"]["tiktok"]
+        self.assertEqual((t["privacy_status"], t["is_ai_generated"]), ("public", True))
+
+    def test_facebook_page_tells_nothing(self):
+        """A page with no video and no clear words is not a hidden reel: warn, keep posting."""
+        w = self.world(12)
+        w.fb_hidden = True
+        w.bad["fb_page"] = 1
+        for m in (0, 20, 41, 71):
+            w.cmd(at=SLOTS[0] + m * MIN)
+        self.assertNotIn("fb_halt", w.S)
+        self.assertTrue(any("could not be seen" in t for t in w.sent))
+        self.assertFalse(any("public cannot see" in t for t in w.sent))
+        w.cmd(at=SLOTS[1])
+        self.assertEqual(w.live()["facebook"], [1, 2])
+
+    def test_facebook_blink(self):
+        """Hidden once, then there on the second look: no stop."""
+        w = self.world(12)
+        w.cmd(at=SLOTS[0])
+        w.fb_hidden = True
+
+        def look(n, m, u):
+            if "reel%2F999" in u:
+                w.fb_hidden = False
+        w.on_call = look
+        for m in (20, 41, 71):
+            w.fb_hidden = True
+            w.cmd(at=SLOTS[0] + m * MIN)
+        self.assertNotIn("fb_halt", w.S)
+
+    def test_slow_facebook_is_not_finished_twice(self):
+        w = self.world(12)
+        w.bad["fb_slow"] = 1
+        w.cmd(at=SLOTS[0])
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        w.cmd(at=SLOTS[0] + 41 * MIN)
+        self.assertEqual([v["finish"] for v in w.fb.values()], [1])
+        w.bad.clear()
+        w.cmd(at=SLOTS[0] + 71 * MIN)
+        w.cmd(at=SLOTS[0] + 101 * MIN)
+        self.one_each(w, [1])
+        self.assertEqual([v["finish"] for v in w.fb.values()], [1])
+
+    def test_youtube_flags(self):
+        for wanted in (True, False):
+            w = self.world()
+            w.add(1, youtube_altered_content=wanted)
+            w.cmd(at=SLOTS[0])
+            v = next(iter(w.yt.values()))
+            self.assertEqual({s["containsSyntheticMedia"] for s in v["puts"]}, {wanted})
+            self.assertEqual({s["selfDeclaredMadeForKids"] for s in v["puts"]}, {False})
+            self.assertEqual([s["privacyStatus"] for s in v["puts"]], ["private", "public"])
+        w = self.world()                            # YouTube does not confirm the label: the video stays private
+        w.add(1, youtube_altered_content=True)
+        w.bad["yt_label"] = 1
+        w.cmd(at=SLOTS[0])
+        self.settle(w)
+        self.assertEqual(w.live(), {**{p: [1] for p in PLATFORMS}, "youtube": []})
+
+    def test_approval_is_for_these_words(self):
+        """The words were changed after the approval, before the claim and after it."""
+        def change(w, i):
+            r = next(r for r in w.rel.values() if r["tag_name"] == "q-" + i)
+            a = next(x["id"] for x in r["assets"] if x["name"] == "item.enc")
+            b = Box(KEY).open(w.asset[a])
+            b["meta"]["captions"]["instagram"] = "CAPWORD number 77 changed"
+            return w.asset, a, b
+        w = self.world(1)
+        store, a, b = change(w, w.ids[0])
+        store[a] = Box(KEY).seal(b)
+        w.cmd(at=SLOTS[0])
+        self.one_each(w, [])
+        self.assertTrue(any("approval_mismatch" in t for t in w.sent))
+        w = self.world(12)
+        w.bad["instagram"] = "refuse"
+        w.cmd(at=SLOTS[0])
+        w.bad.clear()
+        store, a, b = change(w, w.ids[0])
+        b["digest"] = gates.digest(b["meta"], b["video_sha"], b["cover_sha"])      # sealed again, but not what was claimed
+        store[a] = Box(KEY).seal(b)
+        self.settle(w)
+        self.assertEqual(w.live()["instagram"], [])
+        self.assertIn("item_unreadable", w.last)
+
+    def test_outside_timer_dead(self):
+        w = self.world(12)
+        for i, (trigger, told) in enumerate((("schedule", 0), ("workflow_dispatch", 0), ("schedule", 0), ("schedule", 1), ("schedule", 1))):
+            w.trigger = trigger
+            w.cmd(at=SLOTS[i])
+            w.trigger = "schedule"                  # later runs of the same slot do not count
+            w.cmd(at=SLOTS[i] + 20 * MIN)
+            self.assertEqual(sum("outside timer looks dead" in t for t in w.sent), told, i)
+        self.assertEqual(w.names.count("slot"), 5)
+
+    def test_quiet_repo_stays_awake(self):
+        """GitHub stops schedules after 60 days without a commit."""
+        w = self.world()
+        w.enabled = "no"
+        n = len(w.commits)
+        for d in range(100):
+            w.cmd(at=SLOTS[0] + dt.timedelta(days=d))
+        self.assertEqual(len(w.commits) - n, 3)
+
+    def test_alert_survives_a_dead_run(self):
+        w = self.world(12)
+        w.bad["tiktok"] = "login"
+        w.hook = lambda n, m, u: "die-before" if "telegram" in u else None
+        with self.assertRaises(Crash):
+            w.cmd(at=SLOTS[0])
+        self.assertEqual(w.sent, [])
+        w.hook = None
+        w.bad.clear()
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.assertEqual(sum(t.startswith("LABELWORD: Tiktok") for t in w.sent), 1)
+        w = self.world(12)                          # dies long before the end of the run
+        w.config["meta_app_live"] = False
+        w.hook = lambda n, m, u: "die-before" if "channels" in u else None
+        with self.assertRaises(Crash):
+            w.cmd(at=SLOTS[0])
+        w.config["meta_app_live"] = True
+        w.hook = None
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        self.assertTrue(any("Meta app is Live" in t for t in w.sent))
+        w = self.world(1)                           # a bot that is down gets it later
+        w.bad["telegram"] = 1
+        self.assertEqual(w.cmd(at=SLOTS[0]), 1)
+        w.bad.clear()
+        self.assertEqual(w.cmd(at=SLOTS[0] + 20 * MIN), 0)
+        self.assertTrue(any("Only 0 videos" in t for t in w.sent))
+
+    def test_catch_up(self):
+        w = self.world(12)
+        w.bad.update(instagram="login", tt_false_fail=1, tt_lag=1)
+        w.cmd(at=SLOTS[0])
+        w.cmd(at=SLOTS[0] + 190 * MIN)              # never tried, and now out of time
+        r = w.S["items"][w.ids[0]]["p"]
+        self.assertEqual((r["instagram"]["state"], r["instagram"]["tries"], r["tiktok"]["state"]), ("failed", 0, "unsure"))
+        w.bad.clear()
+        w.enabled = "no"
+        w.cmd("catch-up")
+        self.assertEqual(w.live()["instagram"], [])
+        w.enabled, w.platform = "yes", "youtube"
+        w.cmd("catch-up")
+        self.assertIn("nothing_to_catch_up", w.last)
+        w.platform = "tiktok"                       # uncertain: never
+        w.cmd("catch-up")
+        self.assertIn("nothing_to_catch_up", w.last)
+        w.platform = "all"
+        w.cmd("catch-up")
+        self.one_each(w, [1])
+        self.assertEqual(len(w.tt), 1)
+        w.cmd("catch-up")
+        self.assertIn("nothing_to_catch_up", w.last)
+        # posted by hand in the meantime: found, not posted again
+        w = self.world(12)
+        w.bad["instagram"] = "login"
+        w.cmd(at=SLOTS[0])
+        w.cmd(at=SLOTS[0] + 190 * MIN)
+        w.bad.clear()
+        w.igm["byhand"] = {"caption": gates.final_text(meta(1), "instagram"), "at": iso(w.t)}
+        w.cmd("catch-up")
+        self.one_each(w, [1])
+
+
 class Items(Base):
     def raw(self, w, n, m=None, spoil=None):
         """Put an item in the queue past the PC checks, as a broken maker might."""
@@ -519,12 +828,14 @@ class Week(Base):
         self.run_week(w)
         self.one_each(w, list(range(1, 22)))
         self.assertEqual((len(w.yt), len(w.fb), len(w.ig), len(w.tt)), (21, 21, 21, 21))
-        items = w.S["items"].values()
-        self.assertEqual(sorted(x["slot"] for x in items), [iso(s) for s in SLOTS[:21]])
-        self.assertTrue(all(r["state"] == "posted" and r["tries"] == 1 and r["verified"] for x in items for r in x["p"].values()))
+        S = w.S
+        self.assertEqual(S["n"]["posted"] + sum(r["state"] == "posted" and r["tries"] == 1 for x in S["items"].values() for r in x["p"].values()), 84)
+        self.assertEqual(sorted([*S["items"], *S["done"]]), sorted(w.ids[:21]))
+        self.assertEqual(w.names.count("slot"), 21)                 # the sign of life a watcher elsewhere reads
         self.assertTrue(all("less than three days" in t for t in w.sent))
-        self.assertLess(len(w.commits), 21 * 40)
-        print(f"\nweek: 21 slots, {sum(map(len, w.live().values()))} posts, {len(w.commits)} saves")
+        self.assertLess(len(w.commits), 21 * 13)
+        self.assertLess(len(w.state), 9000)
+        print(f"\nweek: 21 slots, {sum(map(len, w.live().values()))} posts, {len(w.commits)} saves, record {len(w.state)} bytes")
 
     def test_rough_weeks(self):
         """One call in 40 dies, vanishes or errors, at random. Never two posts of one item on one platform."""
@@ -541,6 +852,8 @@ class Week(Base):
             for p, got in w.live().items():
                 self.assertEqual(len(got), len(set(got)), (seed, p))
                 done += len(got)
+            started = [r for r in w.rel.values() if r["name"] == "used"]
+            self.assertEqual(len(started), len(w.S["items"]) + len(w.S["done"]))
             slots = [x["slot"] for x in w.S["items"].values()]
             self.assertEqual(len(slots), len(set(slots)))
         self.assertGreater(done, 12 * 84 * 0.9)

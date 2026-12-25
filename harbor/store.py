@@ -2,15 +2,18 @@
 
 Queue: one DRAFT release per item (tag q-<id>) with video.mp4, an optional cover.jpg, then item.enc last. Drafts and
 their files are only served to people who can push. item.enc is encrypted and carries the checksums.
+The release's name says where it stands: hold, ready, used. It turns to used before anything is sent, and only ready ones
+are ever taken, so a lost or older record cannot send a video again.
 Record: state.enc, one encrypted file. It is written through the contents API with the version it was read at, so if two
 runs ever overlap the second write is refused and that run stops before it posts.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 
-from .core import Box, Clock, Stop, iso
+from .core import Box, Clock, Stop, iso, known
 from .net import NetError
 
 API = "https://api.github.com"
@@ -58,16 +61,34 @@ class Store:
         return s
 
     def create(self) -> None:
+        """Only for a new repo. With any queue release here, a record existed once and must not be started afresh."""
         if self._read()[0] is not None:
             raise Stop("state_exists")
-        self.save({"v": 1, "items": {}, "old": [], "refused": {}, "alerts": {}})
+        if self.queue()["all"]:
+            raise Stop("queue_not_empty")
+        self.save(self.empty([]))
 
-    def save(self, s: dict) -> None:
+    def empty(self, old) -> dict:
+        return {"v": 2, "items": {}, "done": {}, "old": sorted(old), "n": {}, "refused": {}, "alerts": {}, "outbox": {}, "alive": iso(self.clock.now())}
+
+    def repair(self) -> None:
+        """After the record was lost or put back to an older one: every used release counts as posted, for ever."""
+        s, self.sha = self._read()
+        used = self.queue()["used"]
+        if s is None:
+            s = self.empty(used)
+        else:
+            s["old"] = sorted({*s["old"], *(used - known(s))})
+        self.save(s)
+
+    def save(self, s: dict, message: str = "state") -> None:
         text = json.dumps(s, sort_keys=True)
         if text == self.last:
             return
         who = {**BOT, "date": iso(self.clock.now())}
-        body = {"message": "state", "branch": "main", "content": base64.b64encode(self.box.seal(s)).decode(),
+        sealed = self.box.seal(s)                   # never the same twice, so its git hash tells our write from another run's
+        mine = hashlib.sha1(b"blob %d\0" % len(sealed) + sealed).hexdigest()
+        body = {"message": message, "branch": "main", "content": base64.b64encode(sealed).decode(),
                 "author": who, "committer": who}
         if self.sha:
             body["sha"] = self.sha
@@ -79,8 +100,8 @@ class Store:
                     return
             except NetError:
                 pass
-            now, sha = self._read()             # did it land after all, or did another run write?
-            if now is not None and json.dumps(now, sort_keys=True) == text:
+            sha = self._read()[1]               # did it land after all, or did another run write?
+            if sha == mine:
                 self.sha, self.last = sha, text
                 return
             if sha != self.sha:
@@ -89,9 +110,9 @@ class Store:
         raise Stop("state_not_saved")
 
     # -------------------------------------------------------- queue
-    def queue(self) -> tuple[list[dict], bool]:
-        """(finished draft items, oldest first; True if a queue release was made public by mistake)."""
-        out, leaked, page = [], False, 1
+    def queue(self) -> dict:
+        """items: finished drafts, oldest first. used, all: ids. leaked: a queue release was made public by mistake."""
+        out, used, every, leaked, page = [], set(), set(), False, 1
         while True:
             r = self.get(f"releases?per_page=100&page={page}")
             if r.status != 200:
@@ -100,15 +121,29 @@ class Store:
             for x in rows:
                 if not str(x.get("tag_name", "")).startswith("q-"):
                     continue
+                every.add(x["tag_name"][2:])
+                if x.get("name") == "used":
+                    used.add(x["tag_name"][2:])
                 if x.get("draft") is not True:
                     leaked = True
                     continue
                 a = {f["name"]: f["id"] for f in x.get("assets", []) if f.get("state", "uploaded") == "uploaded"}
                 if "item.enc" in a and "video.mp4" in a:
-                    out.append({"id": x["tag_name"][2:], "n": x["id"], "ready": x.get("name") == "ready", "assets": a})
+                    out.append({"id": x["tag_name"][2:], "n": x["id"], "name": x.get("name"), "ready": x.get("name") == "ready", "assets": a})
             if len(rows) < 100:
-                return sorted(out, key=lambda q: q["n"]), leaked
+                return {"items": sorted(out, key=lambda q: q["n"]), "used": used, "all": every, "leaked": leaked}
             page += 1
+
+    def mark_used(self, n: int) -> None:
+        for i in range(4):
+            try:
+                r = self.call("PATCH", f"releases/{n}", {"name": "used", "draft": True})
+                if r.status == 200 and r.json().get("name") == "used":
+                    return
+            except NetError:
+                pass
+            self.clock.sleep(4 * (i + 1))
+        raise Stop("github_refused")
 
     def link(self, asset: int) -> str:
         """A signed download link that dies within the hour. Meta fetches the video from it. Never log it."""

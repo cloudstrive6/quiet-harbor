@@ -1,0 +1,101 @@
+"""Break one rule at a time in a copy of this repo and check that the tests notice.   python tests/breaks.py [word]
+
+A break only counts as caught when a test fails. A run that takes too long, or a break that no longer fits the code, does not.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PUB, PLAT, STORE, YML = "harbor/publisher.py", "harbor/platforms.py", "harbor/store.py", ".github/workflows/publish.yml"
+INTENT = "        self.save()                                 # the intent is on record before anything is sent\n"
+BREAKS = [
+    ("a second try without asking", PUB, "        if r[\"tries\"] and seen != NOT:", "        if False:"),
+    ("no search before the first try", PUB, "        if seen == LIVE:", "        if seen == LIVE and r[\"tries\"]:"),
+    ("intent not saved first", PUB, INTENT, '        r["tries"] -= 1; self.save(); r["tries"] += 1\n'),
+    ("sent before the release is marked", PUB, "        self.mark(x)\n        log(\"trying\"", "        log(\"trying\""),
+    ("older record accepted", PUB, 'if q["used"] - known(self.S):', "if False:"),
+    ("new record beside an old queue", STORE, 'if self.queue()["all"]:', "if False:"),
+    ("missing record starts empty", STORE, 'raise Stop("state_missing")', "s = self.empty([])"),
+    ("another run's write taken for ours", STORE, "if sha == mine:", "if sha != self.sha:"),
+    ("clash ignored", STORE, '            if sha != self.sha:\n                raise Stop("another_run_active")', '            body["sha"] = self.sha = sha'),
+    ("late limit ignored", PUB, "in_time = now - slot <= LATE", "in_time = True"),
+    ("late claim has no time of its own", PUB, '"until": iso(now + POST_FOR)', '"until": iso(slot + LATE)'),
+    ("switch accepts anything", "harbor/__main__.py", '== "yes"', '!= "no"'),
+    ("three tries", "harbor/core.py", "MAX_TRIES = 2", "MAX_TRIES = 3"),
+    ("approval not checked at the claim", PUB, 'if box["digest"] != gates.digest(item.meta, box["video_sha"], box["cover_sha"]) or box["video_sha"][:12] != item.id:', "if False:"),
+    ("approval not checked later", PUB, 'ok = box["digest"] == x["digest"] and', "ok ="),
+    ("catch-up takes uncertain ones", PUB, 'r["state"] in ("failed", "halted") and not r["tries"]', 'r["state"] in ("failed", "halted", "unsure")'),
+    ("catch-up ignores the switch", PUB, '        queue = self.open()["items"]\n        if not self.enabled:', '        queue = self.open()["items"]\n        if False:'),
+    ("alerts kept in memory only", PUB, "        self.S[\"outbox\"][key] = WORDS[word].format(**kw)\n        self.save()", "        self.S[\"outbox\"][key] = WORDS[word].format(**kw)"),
+    ("dead timer not noticed", PUB, 'if self.S["backup"] >= 2:', "if False:"),
+    ("no sign of life", PUB, 'iso(slot), iso(now), "slot"', 'iso(slot), iso(now), "state"'),
+    ("quiet repo falls asleep", PUB, "        if not self.enabled:\n            if now", "        if not self.enabled:\n            if False and now"),
+    ("YouTube public at once", PLAT, '"status": self.status_body(item, "private")}\n            a =', '"status": self.status_body(item, "public")}\n            a ='),
+    ("made for kids", PLAT, '"selfDeclaredMadeForKids": False, "embeddable"', '"selfDeclaredMadeForKids": True, "embeddable"'),
+    ("altered-content label always off", PLAT, '"containsSyntheticMedia": item.meta["youtube_altered_content"]', '"containsSyntheticMedia": False'),
+    ("altered-content label not confirmed", PLAT, 'if item.meta["youtube_altered_content"] and got', "if False and got"),
+    ("Facebook accepted forgotten", PLAT, '        r["accepted"] = True\n        for', "        for"),
+    ("any Facebook page reads as hidden", PLAT, 'if re.search(r"video unavailable|this video may no longer exist|this content isn\'t available", seen)', 'if "unavailable" in t.lower()'),
+    ("hidden reel ignored", PLAT, 'return "hidden"                         #', "return True  #"),
+    ("one hidden look is enough", PLAT, " \\\n                and self.stranger(f\"https://www.facebook.com/reel/{r['vid']}/\") == \"hidden\":", ":"),
+    ("TikTok failure believed", PLAT, "raise Doubt ", "raise Refused "),
+    ("TikTok failure believed later", PLAT, "in seen.values()) else DOUBT", "in seen.values()) else NOT"),
+    ("TikTok list not asked after a failure", PLAT, "                if self.on_feed(item, r):\n", "                if False:\n"),
+    ("TikTok list not asked later", PLAT, "        if self.on_feed(item, r):\n            return LIVE", "        if False:\n            return LIVE"),
+    ("TikTok private", PLAT, '"privacy_status": "public"', '"privacy_status": "private"'),
+    ("index at the end allowed", "harbor/gates.py", "if not streamable(video):", "if False:"),
+    ("23 fps allowed", "harbor/gates.py", "24 <= m[\"fps\"]", "23 <= m[\"fps\"]"),
+    ("error text printed", "harbor/__main__.py", 'print("run_failed", os', 'print("run_failed", e, os'),
+    ("repo key replaced", "push_secrets.py", '    if there:\n', "    if False:\n"),
+    ("new key when this PC has none", "push_secrets.py", "if there and not key:", "if False:"),
+    ("secrets to another repo", "push_secrets.py", "if code or not m or m[1].casefold() != repo.casefold():", "if False:"),
+    ("used video queued again", "enqueue.py", ' or (rel and rel.get("name") == "used")', ""),
+    ("crash report always", YML, "if: failure()", "if: always()"),
+    ("crash report never", YML, "if: failure()", "if: cancelled()"),
+    ("runs on forks", YML, " && github.event.repository.fork == false", ""),
+    ("runs on any branch", YML, "github.ref == 'refs/heads/main' && ", ""),
+    ("runs overlap", YML, "group: publish\n", "group: publish-${{ github.run_id }}\n"),
+    ("hung run never reported", YML, "        timeout-minutes: 50 ", "        # "),
+]
+
+
+def one(b):
+    name, file, old, new = b
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
+        d = Path(t) / "r"
+        shutil.copytree(ROOT, d, ignore=shutil.ignore_patterns(".venv", ".git", "private", "__pycache__"))
+        text = (d / file).read_text(encoding="utf-8")
+        if text.count(old) != 1:
+            return name, "DOES NOT FIT"
+        (d / file).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+        # the slow tests with real video files only matter for the file gates
+        parts = [("test_parts.py", ["Media"])] if file == "harbor/gates.py" else [
+            ("test_parts.py", ["Privacy", "Workflow"]), ("test_publisher.py", ["Lost", "Rules", "Items"]), ("test_publisher.py", [])]        # quick ones first
+        for part, names in parts:
+            only = [x for n in names for x in ("-k", n)]
+            try:
+                r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-f", "-s", "tests", "-p", part, *only], cwd=d, capture_output=True, text=True, timeout=900)
+            except subprocess.TimeoutExpired:
+                return name, "TOO SLOW"
+            if r.returncode:
+                hit = [x for x in r.stderr.splitlines() if x.startswith(("FAIL:", "ERROR:"))]
+                return name, "caught by " + hit[0].split()[1] if hit else "NOT RUN"
+        return name, "MISSED"
+
+
+if __name__ == "__main__":
+    chosen = [b for b in BREAKS if not sys.argv[1:] or sys.argv[1] in b[0]]
+    bad = 0
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 5)) as pool:
+        for name, said in (f.result() for f in as_completed([pool.submit(one, b) for b in chosen])):
+            bad += not said.startswith("caught")
+            print(f"{name}: {said}", flush=True)
+    print(f"{len(chosen) - bad} of {len(chosen)} breaks caught")
+    sys.exit(bool(bad))

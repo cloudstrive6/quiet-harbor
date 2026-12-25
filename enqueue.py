@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from harbor import gates
-from harbor.core import Box, Stop
+from harbor.core import Box, Stop, known
 
 HERE = Path(__file__).resolve().parent
 
@@ -68,7 +68,7 @@ class Queue:
     def record(self) -> dict:
         out = self.gh("api", f"repos/{self.repo}/contents/state.enc?ref=main", ok404=True)
         if not out:
-            raise SystemExit("The post record is missing. Run the init command of the workflow first.")
+            raise SystemExit("The post record is missing, so nothing was queued. In a repo that has ever posted, do not make a new one: read \"Lost record\" in the README.")
         return self.box.open(base64.b64decode(json.loads(out)["content"]))
 
     def releases(self) -> dict:
@@ -86,10 +86,10 @@ class Queue:
             raise SystemExit("Refused: " + ", ".join(bad))
         vsha, csha = gates.sha256(video), gates.sha256(cover) if cover else None
         iid, S = vsha[:12], self.record()
-        if iid in S["items"] or iid in S["old"]:
-            raise SystemExit("This video was already posted or is being posted.")
         tag, name = "q-" + iid, "ready" if meta["approved"] else "hold"
         rel = self.releases().get(tag)
+        if iid in known(S) or (rel and rel.get("name") == "used"):
+            raise SystemExit("This video was already posted or is being posted.")
         if rel and any(a["name"] == "item.enc" for a in rel["assets"]) and not replace:
             print(iid, "is already queued")
             return iid
@@ -110,6 +110,8 @@ class Queue:
             if cover:
                 up(cover.read_bytes(), "cover.jpg")
             up(self.box.seal({"meta": meta, "video_sha": vsha, "cover_sha": csha, "digest": gates.digest(meta, vsha, csha)}), "item.enc")
+        if self.releases()[tag].get("name") != "hold":
+            raise SystemExit("The item was taken while its files changed. Look at the last run.")
         if name == "ready":                         # last: the cloud only takes items marked ready
             self.gh("api", "-X", "PATCH", f"repos/{self.repo}/releases/{rel['id']}", "-f", "name=ready", "-F", "draft=true")
         print(iid, "queued" if name == "ready" else "queued on hold (not approved)")
@@ -120,7 +122,7 @@ class Queue:
         for x in S["items"].values():
             print(x["slot"], x["title"], {n: r["state"] + (" (seen)" if r.get("verified") else "") for n, r in x["p"].items()})
         for tag, r in sorted(self.releases().items(), key=lambda kv: kv[1]["id"]):
-            if tag[2:] not in S["items"] and tag[2:] not in S["old"]:
+            if tag[2:] not in known(S):
                 print("waiting", tag[2:], "refused" if tag[2:] in S["refused"] else r["name"])
 
 

@@ -5,11 +5,13 @@
 
 private/local.json: {"repo": "<owner>/<repo>", "vault": "<Credential Manager prefix, ends in />"}
 private/config.json: the CONFIG object (see README). STATE_KEY is made once, on the first --send, and kept in the vault:
-losing it loses the post record. The posting switch is not touched here.
+losing it loses the post record. A STATE_KEY already on the repo is never replaced.
+The target must be the repo this folder pushes to. The posting switch is not touched here.
 """
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,14 +39,26 @@ def push(repo: str, vault: str, config: str, send: bool, read, write, run=run) -
         raise SystemExit("Not sent: a required secret is missing.")
     if not send:
         return print("Nothing sent. Add --send to send.")
-    key = read(vault + "STATE_KEY")
+    code, out = run(["git", "remote", "get-url", "origin"])
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?\s*$", out.decode())
+    if code or not m or m[1].casefold() != repo.casefold():
+        raise SystemExit("Not sent: private/local.json and the git remote name different repos.")
+    code, out = run(["gh", "secret", "list", "--repo", repo, "--json", "name", "--jq", ".[].name"])
+    if code:
+        raise SystemExit("Not sent: the repo's secret names could not be read.")
+    there, key = "STATE_KEY" in out.decode().split(), read(vault + "STATE_KEY")
+    if there and not key:
+        raise SystemExit("Not sent: the repo has a STATE_KEY and this PC does not. A new one would make the post record unreadable.")
     if not key:
         from cryptography.fernet import Fernet
         key = Fernet.generate_key().decode()
         write(vault + "STATE_KEY", key)
         if read(vault + "STATE_KEY") != key:
             raise SystemExit("STATE_KEY could not be kept, so nothing was sent.")
-    values["STATE_KEY"] = key
+    if there:
+        print("STATE_KEY: already on the repo, left as it is")
+    else:
+        values["STATE_KEY"] = key
     names = [k for k, v in values.items() if v]
     for k in names:
         if run(["gh", "secret", "set", k, "--repo", repo], values[k].encode())[0]:
