@@ -56,6 +56,7 @@ class World:
         self.t, self.calls, self.hook = when(start), 0, None
         self.state, self.state_sha, self.commits = None, None, []
         self.rel, self.asset, self.nid = {}, {}, 100
+        self.slow_list = self.late = 0
         self.yt, self.sess, self.fb, self.ig, self.igm, self.tt, self.ttm = {}, {}, {}, {}, {}, {}, {}
         self.sent, self.log, self.fb_hidden, self.control_ok, self.bad = [], "", False, True, {}
         self.enabled, self.config, self.telegram = "yes", dict(CONFIG), telegram
@@ -95,7 +96,7 @@ class World:
             v, c = Path(t) / "v.mp4", Path(t) / "c.jpg"
             v.write_bytes(b"\0\0\0\x08moov" + (video or f"video {n}".encode() * 50))
             c.write_bytes(JPG)
-            return enqueue.Queue(REPO, Box(KEY), ["Famous Writer"], self.gh).add(v, meta(n, **kw), c if cover else None, replace=replace)
+            return enqueue.Queue(REPO, Box(KEY), ["Famous Writer"], self.gh, lambda s: None).add(v, meta(n, **kw), c if cover else None, replace=replace)
 
     @property
     def S(self):
@@ -116,6 +117,7 @@ class World:
         if a[:2] == ["release", "create"]:
             i = self.new()
             assert "--draft" in a
+            self.late = self.slow_list
             self.rel[i] = {"id": i, "tag_name": a[2], "name": a[a.index("--title") + 1], "draft": True, "assets": []}
             return 0, b""
         if a[:2] == ["release", "upload"]:
@@ -130,6 +132,9 @@ class World:
             r = self.rel[int(a[3].rsplit("/", 1)[1])]
             r["name"] = a[5].split("=", 1)[1]
             return 0, b"{}"
+        if "/releases?" in a[1] and self.late:       # the list does not show a new draft yet
+            self.late -= 1
+            return 0, b"[]"
         r = self.github("GET", "https://api.github.com/" + a[1], None)
         return (0 if r.status == 200 else 1), r.body
 

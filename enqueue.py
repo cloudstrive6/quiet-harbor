@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from harbor import gates
@@ -54,8 +55,8 @@ def settings() -> tuple[str, Box, list]:
 
 
 class Queue:
-    def __init__(self, repo, box, banned=(), run=run):
-        self.repo, self.box, self.banned, self.run = repo, box, banned, run
+    def __init__(self, repo, box, banned=(), run=run, sleep=time.sleep):
+        self.repo, self.box, self.banned, self.run, self.sleep = repo, box, banned, run, sleep
 
     def gh(self, *args, ok404=False) -> bytes:
         code, out = self.run(["gh", *args])
@@ -80,6 +81,16 @@ class Queue:
                 return out
             page += 1
 
+    def on_hold(self, tag) -> dict:
+        """The draft as GitHub lists it. A new draft or a new name can take some seconds to show."""
+        for wait in (0, 2, 4, 8, 16):
+            if wait:
+                self.sleep(wait)
+            rel = self.releases().get(tag)
+            if rel and rel.get("name") == "hold":
+                break
+        return rel or {}
+
     def add(self, video: Path, meta: dict, cover: Path | None = None, replace=False) -> str:
         bad = [b for b in gates.text_problems(meta, self.banned) if b != "not_approved"] + gates.file_problems(video, cover)
         if bad:
@@ -95,7 +106,7 @@ class Queue:
             return iid
         if not rel:
             self.gh("release", "create", tag, "--repo", self.repo, "--draft", "--title", "hold", "--notes", "")
-            rel = self.releases().get(tag)
+            rel = self.on_hold(tag)
         if not rel or rel.get("draft") is not True:
             raise SystemExit("The release is not a draft. Nothing was uploaded.")
         if rel.get("name") != "hold":               # not ready while its files change
@@ -110,7 +121,7 @@ class Queue:
             if cover:
                 up(cover.read_bytes(), "cover.jpg")
             up(self.box.seal({"meta": meta, "video_sha": vsha, "cover_sha": csha, "digest": gates.digest(meta, vsha, csha)}), "item.enc")
-        if self.releases()[tag].get("name") != "hold":
+        if self.on_hold(tag).get("name") != "hold":
             raise SystemExit("The item was taken while its files changed. Look at the last run.")
         if name == "ready":                         # last: the cloud only takes items marked ready
             self.gh("api", "-X", "PATCH", f"repos/{self.repo}/releases/{rel['id']}", "-f", "name=ready", "-F", "draft=true")

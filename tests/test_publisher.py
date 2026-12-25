@@ -878,6 +878,16 @@ class Items(Base):
         with self.assertRaises(SystemExit):
             w.add(1)                                # already posted
 
+    def test_new_draft_shows_late(self):
+        w = self.world(1)
+        w.slow_list = 3
+        w.add(2)
+        self.assertEqual(sorted(r["name"] for r in w.rel.values()), ["ready", "ready"])
+        w.slow_list = 99                             # never shows: stop, nothing uploaded
+        with self.assertRaises(SystemExit):
+            w.add(3)
+        self.assertEqual([len(r["assets"]) for r in w.rel.values()][-1], 0)
+
     def test_encryption(self):
         w = self.world(1)
         w.cmd(at=SLOTS[0])
