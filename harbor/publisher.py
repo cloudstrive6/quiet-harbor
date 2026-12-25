@@ -306,7 +306,7 @@ class Publisher:
     def mark(self, x):
         """The release itself says "used" before anything is sent, so no lost or older record can send it again."""
         if not x.get("marked"):
-            self.store.mark_used(x["n"])
+            self.store.mark_used(x["n"], next(i for i, y in self.S["items"].items() if y is x))
             x["marked"] = True
 
     def one(self, item, x, name, fresh):

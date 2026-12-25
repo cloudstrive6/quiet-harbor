@@ -81,6 +81,12 @@ class Queue:
                 return out
             page += 1
 
+    def rename(self, rel, tag, name) -> None:
+        """The tag goes along: GitHub gives a draft a new "untagged-..." tag when it is left out, and the queue would lose it."""
+        now = json.loads(self.gh("api", "-X", "PATCH", f"repos/{self.repo}/releases/{rel['id']}", "-f", f"tag_name={tag}", "-f", f"name={name}", "-F", "draft=true"))
+        if (now.get("tag_name"), now.get("name"), now.get("draft")) != (tag, name, True):
+            raise SystemExit("GitHub did not keep the queue label. Look at the releases before the next slot.")
+
     def on_hold(self, tag) -> dict:
         """The draft as GitHub lists it. A new draft or a new name can take some seconds to show."""
         for wait in (0, 2, 4, 8, 16):
@@ -110,7 +116,7 @@ class Queue:
         if not rel or rel.get("draft") is not True:
             raise SystemExit("The release is not a draft. Nothing was uploaded.")
         if rel.get("name") != "hold":               # not ready while its files change
-            self.gh("api", "-X", "PATCH", f"repos/{self.repo}/releases/{rel['id']}", "-f", "name=hold", "-F", "draft=true")
+            self.rename(rel, tag, "hold")
         with tempfile.TemporaryDirectory() as t:
             def up(src: bytes, as_name: str):
                 p = Path(t) / as_name
@@ -124,7 +130,7 @@ class Queue:
         if self.on_hold(tag).get("name") != "hold":
             raise SystemExit("The item was taken while its files changed. Look at the last run.")
         if name == "ready":                         # last: the cloud only takes items marked ready
-            self.gh("api", "-X", "PATCH", f"repos/{self.repo}/releases/{rel['id']}", "-f", "name=ready", "-F", "draft=true")
+            self.rename(rel, tag, "ready")
         print(iid, "queued" if name == "ready" else "queued on hold (not approved)")
         return iid
 

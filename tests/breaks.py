@@ -27,6 +27,8 @@ BREAKS = [
     ("broken upload found again", PLAT, 'if (self.listed(vid) or {}).get("uploadStatus") not in self.BROKEN:', "if True:"),
     ("broken upload kept", PLAT, '        if s and s.get("uploadStatus") in self.BROKEN:\n            for k in ("vid", "session"):            #', '        if False:\n            for k in ("vid", "session"):            #'),
     ("new draft shows late", "enqueue.py", "for wait in (0, 2, 4, 8, 16):", "for wait in (0,):"),
+    ("rename loses the queue label", "enqueue.py", '"-f", f"tag_name={tag}", ', ""),
+    ("used mark loses the queue label", STORE, '"tag_name": tag, ', ""),
     ("item taken while it changes", "enqueue.py", 'if self.on_hold(tag).get("name") != "hold":', "if False:"),
     ("intent not saved first", PUB, INTENT, '        r["tries"] -= 1; self.save(); r["tries"] += 1\n'),
     ("sent before the release is marked", PUB, "        self.mark(x)\n        log(\"trying\"", "        log(\"trying\""),

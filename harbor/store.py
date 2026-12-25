@@ -136,11 +136,13 @@ class Store:
                 return {"items": sorted(out, key=lambda q: q["n"]), "used": used, "all": every, "leaked": leaked}
             page += 1
 
-    def mark_used(self, n: int) -> None:
+    def mark_used(self, n: int, iid: str) -> None:
+        """The tag goes with every change: GitHub gives a draft a new "untagged-..." tag when it is left out."""
+        tag = "q-" + iid
         for i in range(4):
             try:
-                r = self.call("PATCH", f"releases/{n}", {"name": "used", "draft": True})
-                if r.status == 200 and r.json().get("name") == "used":
+                r = self.call("PATCH", f"releases/{n}", {"tag_name": tag, "name": "used", "draft": True})
+                if r.status == 200 and (r.json().get("name"), r.json().get("tag_name")) == ("used", tag):
                     return
             except NetError:
                 pass

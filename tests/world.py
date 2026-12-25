@@ -130,8 +130,9 @@ class World:
             return 0, b""
         if a[:3] == ["api", "-X", "PATCH"]:
             r = self.rel[int(a[3].rsplit("/", 1)[1])]
-            r["name"] = a[5].split("=", 1)[1]
-            return 0, b"{}"
+            f = dict(x.split("=", 1) for x in a[5::2])
+            r.update(name=f["name"], tag_name=f.get("tag_name", f"untagged-{r['id']}"))       # as GitHub does
+            return 0, json.dumps(r).encode()
         if "/releases?" in a[1] and self.late:       # the list does not show a new draft yet
             self.late -= 1
             return 0, b"[]"
@@ -191,7 +192,7 @@ class World:
                 return self.j({}, 500)
             b = json.loads(body)
             assert b["draft"] is True
-            self.rel[int(m[1])]["name"] = b["name"]
+            self.rel[int(m[1])].update(name=b["name"], tag_name=b.get("tag_name", f"untagged-{m[1]}"))       # as GitHub does
             return self.j(self.rel[int(m[1])])
         assert method == "GET", path
         if path == "releases":

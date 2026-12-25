@@ -878,6 +878,13 @@ class Items(Base):
         with self.assertRaises(SystemExit):
             w.add(1)                                # already posted
 
+    def test_queue_label_survives_every_rename(self):
+        w = self.world(1)
+        w.add(2, approved=False)
+        w.add(2, replace=True)
+        w.cmd(at=SLOTS[0])
+        self.assertEqual(sorted((r["tag_name"][:2], r["name"]) for r in w.rel.values()), [("q-", "ready"), ("q-", "used")])
+
     def test_new_draft_shows_late(self):
         w = self.world(1)
         w.slow_list = 3
