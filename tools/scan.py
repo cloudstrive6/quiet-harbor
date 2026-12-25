@@ -42,6 +42,8 @@ def scan(root: Path, rules: dict) -> list[tuple[str, str]]:
     for f in git("ls-files", "-z", cwd=root).split("\0"):
         if f and (root / f).is_file():
             raw = (root / f).read_bytes()
+            if f == "state.enc" and re.fullmatch(rb"gAAAAA[\w=-]+\s*", raw):
+                continue                            # sealed: its random letters would spell short words by chance
             look(f, f + "\n" + raw.decode("utf-8", "replace") + (raw.decode("utf-16-le", "replace") if b"\0" in raw else ""))
     if git("rev-list", "--all", "-n1", cwd=root):
         for line in git("log", "--all", "--format=%h%x1f%an %ae %cn %ce%x1f%ad %cd%x1f%B%x1e", "--date=raw", cwd=root).split("\x1e"):
