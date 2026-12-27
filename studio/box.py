@@ -186,7 +186,9 @@ def _read(p: Path) -> bytes | None:
         st = os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             return None
-        b = f.read(FILE_MAX + 1)
+        b = f.read(min(st.st_size, FILE_MAX) + 1)       # its real size: a read reserves all it asks for
+    if len(b) > st.st_size:
+        raise BadBox("a file grew while it was read")
     if len(b) > FILE_MAX:
         raise BadBox("a file is too large to give back")
     return b

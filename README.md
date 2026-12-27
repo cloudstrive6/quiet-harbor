@@ -124,4 +124,5 @@ Makes the films and queues them, with no PC and no person. **Off until `enabled`
   `studio.json` pins the kit by its SHA-256. Never publish that release. Logs say only which step ran; the reasons are in the store.
 - **Walls.** AI-written code runs as another user, without network, keys or the rest of the machine (`sandbox.sh`, `walls.sh`), and the
   walls are tested at the start of every job. The builder's Claude login stays outside them (`proxy.py`).
-- **Extra secret:** `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, one made for this repo alone.
+- **Extra secrets:** `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, one made for this repo alone; and `BOX_KEY`, random text of 32 characters
+  or more, not the `STATE_KEY`. It seals bundles between the jobs of one run and may be replaced at any time between runs.

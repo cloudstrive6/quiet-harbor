@@ -216,6 +216,8 @@ def _outcome(lines, rc, problem, init):
 def _login():
     if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") and not os.environ.get("PP_LOCAL_LOGIN"):
         raise Failed("Claude subscription login missing")
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):        # a login copied from a terminal may carry line breaks
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "".join(os.environ["CLAUDE_CODE_OAUTH_TOKEN"].split())
 
 
 def claude(prompt, schema, images=(), tools=(), turns=12, timeout=1800):

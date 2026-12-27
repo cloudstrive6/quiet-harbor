@@ -109,8 +109,8 @@ def ver(s, name, v=None):
 
 def items(st):
     """Every film: the open ones by their state, the closed ones by their row in one small index."""
-    rows = {x["num"]: x for x in st.json("index.json", [])}
-    rows.update({x["num"]: x for x in (st.json(k) for k in st.list("work/") if re.fullmatch(r"work/\d+/state\.json", k))})
+    rows = {x["num"]: x for x in (st.json(k) for k in st.list("work/") if re.fullmatch(r"work/\d+/state\.json", k))}
+    rows.update({x["num"]: x for x in st.json("index.json", [])})           # closed is closed, whatever is left of an old state
     return [rows[n] for n in sorted(rows)]
 
 
@@ -161,7 +161,11 @@ def close(st, s):
         st.put(ar, box.pack(t))
     row = {x: s.get(x) for x in ("num", "id", "step", "title", "truth", "object", "created", "ai_minutes", "ai_calls", "approved")}
     st.put_json("index.json", [x for x in st.json("index.json", []) if x["num"] != s["num"]] + [row])
-    for k in sorted(st.list(mine), key=lambda k: k.endswith("/state.json")):        # the state last
+    sweep(st, s)
+
+
+def sweep(st, s):
+    for k in sorted(st.list(wk(s, "")), key=lambda k: k.endswith("/state.json")):        # the state last
         try:
             st.delete(k)
         except Exception as e:
@@ -276,6 +280,8 @@ def give(st, s, stage, out, tmp):
                 p.write_bytes(old)
         if (b / "draw/videos/film").exists():
             text.append("# Your earlier work\nThe files in draw/videos/film are your own last version. Continue from them.")
+        if s.get("scene_done"):
+            (b / "scene_done").write_text("1", encoding="utf-8")
         (b / "notes.md").write_text("\n\n".join(text), encoding="utf-8")
         wj(b / "lessons.json", lessons(st, k)[-20:])
     elif stage == "render":
@@ -338,11 +344,15 @@ def cmd_reserve(a):
     if not (cfg["enabled"] or os.environ.get("PP_FORCE") == "1"):
         out_var(stage="none")
         return 0
+    box.box_key()                               # before anything is charged
     st, t = S.open_store(), now()
     all_ = items(st)
-    for x in all_:
-        if x["step"] in ("queued", "skipped") and st.list(wk(x, "")):       # its closing was cut off
-            close(st, st.json(wk(x, "state.json")) or x)
+    closed = {x["num"] for x in st.json("index.json", [])}
+    for x in all_:                              # closings that were cut off
+        if x["num"] in closed and st.list(wk(x, "")):
+            sweep(st, x)
+        elif x["step"] in ("queued", "skipped") and x["num"] not in closed:
+            close(st, x)
     waiting = [s for s in all_ if s["step"] in NEXT]
     open_ = sorted((s for s in waiting if not s.get("wait_until") or dt.datetime.fromisoformat(s["wait_until"]) <= t),
                    key=lambda s: (-list(NEXT).index(s["step"]), s["num"]))          # what is nearly done first
@@ -420,10 +430,14 @@ def step_is(s, *want):
 
 
 # ------------------------------------------------------------------ the AI jobs
+EXTRA = {}              # what else an AI job wants its status to say
+
+
 def ai_job(stage):
     """Run an AI job's work and always leave a status for the trusted side."""
     def wrap(fn):
         def run(a):
+            EXTRA.clear()
             work = Path(a.work)
             res = Path(a.result) if a.result else work / "result"
             res.mkdir(parents=True, exist_ok=True)
@@ -438,7 +452,7 @@ def ai_job(stage):
             except Exception as e:
                 result, why, rc = "failed", f"{type(e).__name__}: {e}", 1
             wj(res / "status.json", {"stage": stage, "result": result, "reason": why[:1500], "calls": agent.CALLS["n"],
-                                     "minutes": -int(-agent.CALLS["seconds"] // 60)})
+                                     "minutes": -int(-agent.CALLS["seconds"] // 60), **EXTRA})
             print(f"{stage}: {result}")
             return rc
         return run
@@ -505,6 +519,7 @@ def cmd_build(a, work, res):
     # what the checks below can see decides by itself; anything else that was refused needs new work
     said = notes.partition("not accepted by the checks\n- ")[2]
     fix = "# Fix these first" in notes or bool(said and not re.match(r"(film-check|score-check|scene|score|the build job)\b", said))
+    fix_scene = fix and not (work / "scene_done").exists()      # it was mended before the last run stopped
     tail = "\n\n## Lessons from earlier films\n" + bullets(rj(work / "lessons.json")) + ("\n\n" + notes if notes else "")
     pre = json.loads(os.environ.get("PP_SANDBOX_AI", "[]")) or ["bash", str(HERE / "sandbox.sh"), "ai", str(work)]
     halt = () if os.environ.get("PP_SANDBOX_AI") else ["bash", str(HERE / "sandbox.sh"), "stop"]
@@ -530,11 +545,12 @@ def cmd_build(a, work, res):
         rc, out = cage("run", work, tool, seconds=600)
         return "" if rc == 0 else f"{tool} does not pass: {wrong(out)}"
     try:
-        if fix or not (film / "scene.js").is_file() or passes("film-check"):
+        if fix_scene or not (film / "scene.js").is_file() or passes("film-check"):
             ask("scene", 200)
             bad = passes("film-check")
             if bad:
                 raise agent.Failed(bad)
+        EXTRA["scene_done"] = True
         # new pictures move the sounds, so an old score is checked against the new times before it is kept
         if fix or not score.is_file() or passes("score-check"):
             ask("score", 75)
@@ -623,7 +639,7 @@ def cmd_accept(a, st, s, tmp):
         for n, b in files.items():
             st.put(ver(s, n), b)
         st.put_json(ver(s, "score.json"), score)
-        s.update(step="built", problem=None, notes=None)
+        s.update(step="built", problem=None, notes=None, scene_done=None)
         log(s, f"version {s['v']} accepted")
         save(st, s)
     step_is(s, "built")
@@ -762,7 +778,7 @@ def back_to_build(st, s, notes):
         raise Stop("still wrong after the fix round: " + "; ".join(notes)[:1000])
     if not can_mend(s):
         raise Stop("wrong, and the cap of AI calls or minutes leaves no room to fix it: " + "; ".join(notes)[:900])
-    s.update(step="written", v=s["v"] + 1, fix_rounds=s["fix_rounds"] + 1, notes=[x[:900] for x in notes][:20], problem=None)
+    s.update(step="written", v=s["v"] + 1, fix_rounds=s["fix_rounds"] + 1, notes=[x[:900] for x in notes][:20], problem=None, scene_done=None)
     log(s, "sent back to the builder")
     save(st, s)
 
@@ -771,28 +787,33 @@ def craft_score(craft):
     return round(sum(craft["scores"][x] for x in C.CRAFT_AREAS) / len(C.CRAFT_AREAS), 2)
 
 
+def take_verdict(a, st, s, k, got):
+    """The judges' whole answer, checked and kept."""
+    areas, about = [c["id"] for c in rj(k / "team/rubric.json")["criteria"]], subject(st, s)
+    _, status = took(a, "judge", got, ("panel.json", "craft.json", "subject.json"))
+    settle(s, status, "judge")
+    save(st, s)
+    if status.get("result") != "ok":
+        raise Problem("the judges gave no verdict")
+    panel, craft = agent.check(C.json_file(got / "panel.json"), C.panel_schema(areas)), agent.check(C.json_file(got / "craft.json"), C.CRAFT)
+    bad = C.craft_answers(craft, [f"T{i + 1}" for i in range(len(panel["trust_issues"]))])
+    if bad:
+        raise Problem("the craft review is not complete: " + bad)
+    if C.json_file(got / "subject.json", 1 << 16) != about:
+        raise Problem("the verdict is about another film or story")
+    st.put_json(ver(s, "verdict.json"), {"panel": panel, "craft": craft, "about": about})
+    s["step"] = "judged"
+    save(st, s)
+    learn(st, k, [f"{x} ({s['id']})" for x in panel["lessons"]])
+
+
 @trusted("decide")
 def cmd_decide(a, st, s, tmp):
     k = kit(st, tmp / "k")
     areas = [c["id"] for c in rj(k / "team/rubric.json")["criteria"]]
     about = subject(st, s)
     if s["step"] == "filmed":
-        got = tmp / "got"
-        names, status = took(a, "judge", got, ("panel.json", "craft.json", "subject.json"))
-        settle(s, status, "judge")
-        save(st, s)
-        if status.get("result") != "ok":
-            raise Problem("the judges gave no verdict")
-        panel, craft = agent.check(C.json_file(got / "panel.json"), C.panel_schema(areas)), agent.check(C.json_file(got / "craft.json"), C.CRAFT)
-        bad = C.craft_answers(craft, [f"T{i + 1}" for i in range(len(panel["trust_issues"]))])
-        if bad:
-            raise Problem("the craft review is not complete: " + bad)
-        if C.json_file(got / "subject.json", 1 << 16) != about:
-            raise Problem("the verdict is about another film or story")
-        st.put_json(ver(s, "verdict.json"), {"panel": panel, "craft": craft, "about": about})
-        s["step"] = "judged"
-        save(st, s)
-        learn(st, k, [f"{x} ({s['id']})" for x in panel["lessons"]])
+        take_verdict(a, st, s, k, tmp / "got")
     step_is(s, "judged")
     v = need_json(st, ver(s, "verdict.json"))
     panel, craft = agent.check(v["panel"], C.panel_schema(areas)), agent.check(v["craft"], C.CRAFT)
@@ -914,9 +935,9 @@ def cmd_queue(a, st, s, tmp):
     s["step"] = "queued"
     log(s, "in the queue")
     save(st, s)
-    close(st, s)
     x = s["approved"]
     notice(f"{s['id']} \"{s['title']}\" waits in the queue. Craft {x['craft']}, audience {x['virality']} ({x['result']}). {s['ai_minutes']} model minutes in {s['ai_calls']} calls.")
+    close(st, s)
 
 
 # ------------------------------------------------------------------ fail
@@ -956,8 +977,15 @@ def cmd_fail(a):
                 settle(s, status, job)
                 if job == "build":
                     keep_wip(st, s, Path(tmp) / "got")
+                    s["scene_done"] = status.get("scene_done") is True
             except (box.BadBox, C.Bad):
                 pass
+        if stage == "judge" and job == "decide" and not err:       # the judges were done; only the deciding broke
+            try:
+                take_verdict(a, st, s, kit(st, Path(tmp) / "k"), Path(tmp) / "whole")
+                stage = "decide"
+            except Exception as e:
+                print("the verdict could not be kept:", type(e).__name__)
         if stage == "judge" and job in ("judge", "decide"):
             try:
                 took(a, "judge", Path(tmp) / "said", ("panel.json", "craft.json"))
@@ -1004,10 +1032,10 @@ def cmd_fail(a):
     elif stage == "render" and job == "finish" and re.search("breaks its rules|file does not pass", why) and can_mend(s):
         back_to_build(st, s, [why])             # a new render of the same scene would break the same rule
     save(st, s)
-    if s["step"] == "skipped":
-        close(st, s)
     if told:
         notice(told)
+    if s["step"] == "skipped":
+        close(st, s)
     return 0
 
 

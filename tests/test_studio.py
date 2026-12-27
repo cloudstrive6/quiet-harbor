@@ -265,10 +265,31 @@ class Studio(unittest.TestCase):
         self.run_once()
         self.assertIn("lamp is not defined", self.state()["problem"])
 
+    def test_a_mended_scene_is_not_made_again_after_a_pause(self):
+        self.control["craft"] = [W.craft(3.9)]
+        self.run_once()
+        self.control["score"] = ["limit"]
+        self.run_once()
+        s = self.state()
+        self.assertEqual((s["pauses"], s["scene_done"]), ({"build": 1}, True))
+        self.st.put_json("work/1/state.json", {**s, "wait_until": "2020-01-01T00:00:00+00:00"})
+        self.run_once()
+        self.assertEqual((self.state()["step"], sum(n == "scene" for n, _ in self.control["prompts"])), ("queued", 2))
+
+    def test_deciding_that_breaks_keeps_the_verdict(self):
+        self.control["craft"] = [W.craft(4.6, gates={**W.YES, "not_misleading": False}, must_fix=[W.fault("misleading", "copy")],
+                                         new_copy={"title": "One key, one night", "caption": ""}), W.craft(4.6)]
+        self.run_once(crash=("decide",))
+        self.assertEqual(self.state()["step"], "judged")
+        self.run_once()
+        self.run_once()
+        self.assertEqual([x["title"] for x in self.queue()], ["One key, one night"])
+
     def test_closing_is_finished_after_a_cut(self):
         self.run_once()
-        self.st.put_json("work/1/state.json", {**self.state(), "step": "queued"})
+        self.st.put_json("work/1/state.json", {**self.state(), "step": "ready"})        # an old state that was left over
         self.run_once()
+        self.assertEqual(self.st.json("index.json")[0]["step"], "queued")
         self.assertEqual((self.st.list("work/"), len(self.st.json("index.json"))), ([], 1))
 
     def test_wrong_words_only(self):
