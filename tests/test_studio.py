@@ -303,7 +303,7 @@ class Studio(unittest.TestCase):
             (self.t / "studio.json").write_text(json.dumps(self.settings))
             old = os.environ.pop("PP_FORCE", None)
             try:
-                self.assertEqual(self.call("reserve")[0], 0)
+                self.assertEqual(self.call("reserve", "--out", self.t / "in-write")[0], 0)
             finally:
                 if old is not None:
                     os.environ["PP_FORCE"] = old
