@@ -347,6 +347,10 @@ def cmd_reserve(a):
     if not (cfg["enabled"] or os.environ.get("PP_FORCE") == "1"):
         out_var(stage="none")
         return 0
+    if os.environ.get("PP_FORCE") != "1" and cfg.get("not_before") and now() < dt.datetime.fromisoformat(cfg["not_before"]):
+        out_var(stage="none")                   # the timer waits until then; a start by hand does not
+        print("the timer starts later")
+        return 0
     box.box_key()                               # before anything is charged
     st, t = S.open_store(), now()
     all_ = items(st)

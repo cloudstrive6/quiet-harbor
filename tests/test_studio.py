@@ -297,6 +297,19 @@ class Studio(unittest.TestCase):
         self.assertEqual(self.st.json("index.json")[0]["step"], "queued")
         self.assertEqual((self.st.list("work/"), len(self.st.json("index.json"))), ([], 1))
 
+    def test_the_timer_waits_for_its_start_time(self):
+        for when, want in (("2099-01-01T00:00:00+00:00", None), ("2020-01-01T00:00:00+00:00", "reserved")):
+            self.settings.update(enabled=True, not_before=when)
+            (self.t / "studio.json").write_text(json.dumps(self.settings))
+            old = os.environ.pop("PP_FORCE", None)
+            try:
+                self.assertEqual(self.call("reserve")[0], 0)
+            finally:
+                if old is not None:
+                    os.environ["PP_FORCE"] = old
+            s = self.st.json("work/1/state.json")
+            self.assertEqual(s and s["step"], want)
+
     def test_wrong_words_only(self):
         """A wrong caption is replaced and the same film is judged again with it."""
         self.control["craft"] = [W.craft(4.6, gates={**W.YES, "not_misleading": False}, must_fix=[W.fault("misleading", "copy")],
