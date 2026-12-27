@@ -48,7 +48,7 @@ case "$mode" in
     sudo rm -rf "$bin"
     sudo install -d -o root -g root -m 0755 "$bin" "$bin/bin"
     sudo install -o root -g root -m 0644 "$here"/{proxy,probe}.py "$here/walls.sh" "$bin/"
-    sudo install -o root -g root -m 0755 "$here"/bin/* "$bin/bin/"
+    find "$here/bin" -maxdepth 1 -type f ! -name ".*" -exec sudo install -o root -g root -m 0755 -t "$bin/bin/" {} +
     t=/box/walls; mkdir -p "$t"
     bash "$here/sandbox.sh" lend "$t"
     for m in run ai; do enter "$m" "$t" /usr/bin/python3 -I "$bin/probe.py" full "$m" "$t"; done
