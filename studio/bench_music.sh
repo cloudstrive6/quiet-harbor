@@ -1,4 +1,4 @@
 #!/bin/bash
 set -euo pipefail
-cd "$1/music"; python -m pip install -q -r requirements.txt
-s=$SECONDS; timeout 900 python tests/selftest.py > "$1/log.txt" 2>&1 && echo "selftest passed" || echo "selftest FAILED"; echo "selftest $((SECONDS-s)) s"; mkdir -p "$1/r"; cp "$1/log.txt" "$1/r/"
+cd "$PWD/music"; mkdir -p ../r
+s=$SECONDS; if timeout 900 "$PP_PY" tests/selftest.py > ../r/log.txt 2>&1; then echo "selftest passed"; else echo "selftest FAILED"; fi; echo "selftest $((SECONDS-s)) s"
