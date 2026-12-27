@@ -63,7 +63,7 @@ BREAKS = [
     ("TikTok list not asked later", PLAT, "        if self.on_feed(item, r):\n            return LIVE", "        if False:\n            return LIVE"),
     ("TikTok private", PLAT, '"privacy_status": "public"', '"privacy_status": "private"'),
     ("index at the end allowed", "harbor/gates.py", "if not streamable(video):", "if False:"),
-    ("23 fps allowed", "harbor/gates.py", "24 <= m[\"fps\"]", "23 <= m[\"fps\"]"),
+    ("30 fps allowed", "harbor/gates.py", "m[\"fps\"] != FPS", "not 24 <= m[\"fps\"] <= 60"),
     ("error text printed", "harbor/__main__.py", 'print("run_failed", os', 'print("run_failed", e, os'),
     ("repo key replaced", "push_secrets.py", '    if there:\n', "    if False:\n"),
     ("new key when this PC has none", "push_secrets.py", "if there and not key:", "if False:"),

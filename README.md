@@ -61,7 +61,7 @@ replaces a `STATE_KEY` that is already there.
 ## Queue a video
 
 `python enqueue.py add video.mp4 meta.json --cover cover.jpg` (fields are described at the top of `enqueue.py`).
-The file must be 24 to 60 fps with its index first (ffmpeg `-movflags +faststart`). Hashtags are added to every caption but Facebook's. `python enqueue.py list` shows the queue.
+The file must be exactly 60 fps with its index first (ffmpeg `-movflags +faststart`). Hashtags are added to every caption but Facebook's. `python enqueue.py list` shows the queue.
 
 The tall cover on the YouTube Shorts tab has no API and is set by hand in Studio.
 

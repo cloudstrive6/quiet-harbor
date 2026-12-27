@@ -32,7 +32,7 @@ class Media(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def make(self, name, size="1080x1920", seconds=4, volume="-11dB", audio=True, vcodec="libx264", rate=24, flags="+faststart"):
+    def make(self, name, size="1080x1920", seconds=4, volume="-11dB", audio=True, vcodec="libx264", rate=60, flags="+faststart"):
         import imageio_ffmpeg
         p = self.dir / (name + ".mp4")
         a = ["-f", "lavfi", "-i", f"sine=1000:d={seconds}"] if audio else []
@@ -57,7 +57,8 @@ class Media(unittest.TestCase):
                  "length": self.tuned("long", -14.0, seconds=60), "video_format": self.tuned("old", -14.0, vcodec="mpeg4"), "index_not_first": self.tuned("tail", -14.0, flags="0")}
         for word, f in cases.items():
             self.assertEqual(gates.file_problems(f), [word])
-        self.assertEqual(gates.file_problems(self.tuned("slow", -14.0, rate=23)), ["video_format"])       # Facebook wants 24
+        for rate in ("24", "30", "60000/1001"):                        # 60 fps, nothing else
+            self.assertEqual(gates.file_problems(self.tuned("slow" + rate[:2] + str(len(rate)), -14.0, rate=rate)), ["video_format"], rate)
         silent = self.make("silent", volume="-120dB")
         self.assertEqual(gates.file_problems(silent), ["loudness"])
         cut = self.dir / "cut.mp4"

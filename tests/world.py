@@ -33,7 +33,7 @@ SECRETS = {"YT_CLIENT_ID": "cidSECRET", "YT_CLIENT_SECRET": "csSECRET", "YT_REFR
            "META_PAGE_ID": "777001", "META_IG_USER_ID": "777002", "POSTFORME_API_KEY": "pkSECRET"}
 TELEGRAM = {"TELEGRAM_BOT_TOKEN": "tgSECRET", "TELEGRAM_CHAT_ID": "777003"}
 PRIVATE = [*SECRETS.values(), *TELEGRAM.values(), KEY, "LABELWORD", "HandleWord", "Pageword", "igword", "Tokword", "TITLEWORD", "CAPWORD", "signedlink", TZ]
-GOOD = {"w": 1080, "h": 1920, "vcodec": "h264", "acodec": "aac", "fps": 30.0, "square": True, "rotated": False, "seconds": 30.0, "lufs": -14.1}
+GOOD = {"w": 1080, "h": 1920, "vcodec": "h264", "acodec": "aac", "fps": 60.0, "square": True, "rotated": False, "seconds": 30.0, "lufs": -14.1}
 # the page Facebook really gives a stranger for a reel it will not show (shortened): its scripts say "Unavailable" on every page
 SCRIPT = b'<html><head><style>.a{}</style><script>requireLazy({"enableLoadingUnavailableResources":true})</script></head><body>'
 HIDDEN = SCRIPT + b'<div class="_3i0o _50f7">Video unavailable</div><div class="_3i0p">This video may no longer exist, or you don&#039;t have permission to view it.</div>'
