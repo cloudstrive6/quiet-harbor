@@ -29,7 +29,10 @@ PLANTS = {"google key": "GOCSPX-" + "a" * 20, "meta token": "EAA" + "b" * 40, "g
 
 
 def git(*a, cwd=ROOT) -> str:
-    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, env={**os.environ, "TZ": "UTC0"}).stdout.decode("utf-8", "replace")
+    """Always the repo in cwd. A hook in a linked worktree gets GIT_DIR and friends, which would send the planted commits below
+    into the real repo."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, env={**env, "TZ": "UTC0"}).stdout.decode("utf-8", "replace")
 
 
 def scan(root: Path, rules: dict) -> list[tuple[str, str]]:

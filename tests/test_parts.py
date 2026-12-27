@@ -1,13 +1,16 @@
 import http.server
 import io
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from world import CONFIG, JPG, SECRETS
 import push_secrets
@@ -229,6 +232,22 @@ class Workflow(unittest.TestCase):
         names = re.findall(r"^[\w-]+==\S+", reqs, re.M)
         self.assertEqual(len(names), 5)
         self.assertGreaterEqual(reqs.count("--hash=sha256:"), len(names))
+
+
+class Scan(unittest.TestCase):
+    def test_a_hook_in_a_linked_worktree_leaves_the_real_repo_alone(self):
+        """Such a hook runs with GIT_DIR set: the planted commits must still go to the throwaway repo."""
+        sys.path.insert(0, str(ROOT / "tools"))
+        import scan
+        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        with tempfile.TemporaryDirectory() as t:
+            run = lambda *a: subprocess.run(["git", "-C", t, "-c", "user.name=x", "-c", "user.email=x@example.invalid", *a], check=True, capture_output=True, text=True, env=clean).stdout
+            run("init", "-q")
+            run("commit", "-q", "--allow-empty", "-m", "one")
+            before = run("rev-parse", "HEAD"), (Path(t) / ".git/config").read_text()
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(Path(t) / ".git"), "GIT_INDEX_FILE": str(Path(t) / ".git/index")}):
+                scan.prove(dict(scan.RULES), dict(scan.PLANTS))
+            self.assertEqual((run("rev-parse", "HEAD"), (Path(t) / ".git/config").read_text()), before)
 
 
 if __name__ == "__main__":
