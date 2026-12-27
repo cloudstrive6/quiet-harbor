@@ -1,0 +1,7 @@
+{
+ "enabled": false,
+ "kit": "",
+ "new_per_day": 3,
+ "waiting_max": 21,
+ "day_minutes": 900
+}

@@ -108,3 +108,20 @@ answer is good. Turn on its e-mails for failed calls.
 `python -m unittest discover -s tests` uses a pretend internet and clock (about 3 minutes). `python tests/breaks.py` breaks one
 rule at a time in a copy and checks that the tests notice (several minutes, `python tests/breaks.py TikTok` for some). `python tools/scan.py` looks for names, logins
 and places; run it before every push (`cp tools/pre-push .git/hooks/`). The bot commits to `main`, so pull before a push.
+
+## The studio (`studio/`, `.github/workflows/studio.yml`)
+
+Makes the films and queues them, with no PC and no person. **Off until `enabled` in `studio.json` is `true`**; "Run workflow" with
+`force` starts one watched run while it is off. It never posts: the switch above decides that alone.
+
+- **Steps.** write (writer and critic), build (animator, then composer), render, finish (join and measure), judge (blind panel and
+  craft reviewer, who never see how it was made), decide, queue. Each run resumes the oldest open film from its last finished step.
+- **Limits** (top of `studio/pipe.py`): 14 AI calls and 600 minutes of model time per film, 2 tries per step, 2 renders per version, 1 fix
+  round, 3 waits for a usage limit. `studio.json` caps new films and model minutes per 24 hours, and the number waiting.
+- **What stops a film.** Anything unsafe, misleading, copied or broken, whatever its scores. A low score alone gets one fix round, then
+  the better version goes out with the owner's standing words on its record.
+- **Private parts.** Briefs, drawing kit, music engine, stories and films are in one encrypted draft release named `studio` (`store.py`).
+  `studio.json` pins the kit by its SHA-256. Never publish that release. Logs say only which step ran; the reasons are in the store.
+- **Walls.** AI-written code runs as another user, without network, keys or the rest of the machine (`sandbox.sh`, `walls.sh`), and the
+  walls are tested at the start of every job. The builder's Claude login stays outside them (`proxy.py`).
+- **Extra secret:** `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, one made for this repo alone.

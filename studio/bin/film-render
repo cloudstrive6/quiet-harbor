@@ -1,0 +1,10 @@
+#!/bin/bash
+# Draws the finished picture.  film-render <folder with draw/, story.json, timing.json>
+set -euo pipefail
+cd "$1"; mkdir -p r
+( cd draw
+  node film.mjs film check 30 > ../r/findings.txt
+  node words.mjs film > ../r/words.json
+  node pops.mjs film > ../r/jumps.txt
+  node film.mjs film video 1 60 "$(( $(nproc) > 5 ? 5 : $(nproc) ))" final
+  mv out/film/final.mp4 ../r/film.mp4 )

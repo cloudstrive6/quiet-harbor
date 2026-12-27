@@ -1,0 +1,487 @@
+"""The studio, played from idea to queue with stand-ins for Claude, the sandbox and GitHub. No network."""
+from __future__ import annotations
+
+import contextlib
+import copy
+import datetime as dt
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "studio"), str(ROOT / "tests"), str(ROOT)]
+import agent  # noqa: E402
+import box  # noqa: E402
+import checks as C  # noqa: E402
+import pipe  # noqa: E402
+import store as S  # noqa: E402
+import studio_world as W  # noqa: E402
+
+ME = str(ROOT / "tests" / "studio_world.py")
+JOBS = ["write", "plan", "build", "accept", "render", "finish", "judge", "decide", "queue"]
+BEFORE = {"write": "reserve", "build": "plan", "render": "accept", "judge": "finish"}
+STARTS = {"write": "write", "build": "plan", "render": "accept", "judge": "finish", "decide": "decide", "queue": "queue"}      # as in studio.yml
+SHARED = tempfile.TemporaryDirectory()
+
+
+class Studio(unittest.TestCase):
+    """One folder plays GitHub: the store, and a new set of artifacts for every run."""
+
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        self.st = S.DirStore(self.t / "store")
+        W.small_kit(self.t / "kit")
+        data = box.pack(self.t / "kit")
+        self.st.put("kit/" + pipe.sha(data), data)
+        self.settings = {"enabled": True, "kit": pipe.sha(data), "new_per_day": 1, "waiting_max": 21, "day_minutes": 900}
+        self.control = {"default": {"write": W.STORY, "critic": W.CRITIC, "panel": W.panel(), "craft": W.craft(),
+                                    "scene": {"files": {"draw/videos/film/timing.json": W.TIMING, "draw/videos/film/scene.js": W.SCENE}},
+                                    "score": {"files": {"music/videos/n0001.json": W.score("n0001")}}}}
+        (self.t / "enqueue.py").write_text("import sys,pathlib,json\np=pathlib.Path(sys.argv[1])\np.write_text(p.read_text()+json.dumps(json.load(open(sys.argv[4],encoding='utf-8')))+'\\n' if p.exists() else json.dumps(json.load(open(sys.argv[4],encoding='utf-8')))+'\\n')\n")
+        env = {"PP_STORE": f"dir:{self.t / 'store'}", "STATE_KEY": "k" * 40, "PP_SETTINGS": str(self.t / "studio.json"), "PP_NOTICE_FILE": str(self.t / "notice.txt"),
+               "PP_CLAUDE_CMD": json.dumps([sys.executable, ME, "claude", str(self.t / "control.json")]), "CLAUDE_CODE_OAUTH_TOKEN": "stand-in", "PP_SOCK": '["127.0.0.1", 0]',
+               "PP_ENQUEUE": json.dumps([str(self.t / "enqueue.py"), str(self.t / "queue.txt")]), "GITHUB_OUTPUT": "", "PP_FORCE": "", "GITHUB_ACTIONS": ""}
+        old = {k: os.environ.get(k) for k in [*env, "PP_SANDBOX_AI", "PP_SANDBOX_RUN", "GITHUB_RUN_ID", "NEEDS"]}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in old.items()])
+        self.n, self.spoil = 0, {}
+
+    def call(self, *a):
+        out = self.t / f"out{self.n}.txt"
+        out.write_text("")
+        os.environ["GITHUB_OUTPUT"] = str(out)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rc = pipe.main([str(x) for x in a])
+        self.log = getattr(self, "log", "") + said.getvalue()
+        return rc, dict(x.split("=", 1) for x in out.read_text(encoding="utf-8").splitlines())
+
+    def run_once(self, crash=()):
+        """One run of the workflow. Returns the results of its jobs."""
+        self.n += 1
+        art = self.t / f"art{self.n}"
+        os.environ["GITHUB_RUN_ID"] = str(self.n)
+        (self.t / "studio.json").write_text(json.dumps(self.settings))
+        (self.t / "control.json").write_text(json.dumps(self.control), encoding="utf-8")
+        rc, out = self.call("reserve", "--out", art / "in-write")
+        stage, num = out.get("stage"), out.get("num", "")
+        res = {"reserve": "failure" if rc else "success"}
+        ready = False
+        for j in JOBS:
+            before = JOBS[JOBS.index(j) - 1] if j != "write" else "reserve"
+            go = (res["reserve"] == "success" and stage == "write") if j == "write" else \
+                (ready or stage == "queue") if j == "queue" else res.get(before) == "success" or STARTS.get(stage) == j
+            if not go or stage == "none":
+                res[j] = "skipped"
+                continue
+            if j in crash:
+                res[j] = "failure"
+                continue
+            if j in ("write", "build", "judge", "render"):
+                w = self.t / f"w{self.n}-{j}"
+                key = self.t / f"key{self.n}-{j}"
+                box.receive(art / f"in-{j}", w, j, key, art / f"out-{j}")
+                if j == "render":
+                    rc = self.render(w)
+                else:
+                    for n in ("PP_SANDBOX_AI", "PP_SANDBOX_RUN"):
+                        os.environ[n] = json.dumps([sys.executable, ME, "box", str(w)])
+                    rc, _ = self.call(j, "--work", w)
+                box.give_back(w, ["result=."], art / f"out-{j}", j, key)
+                assert box.verify(art / f"out-{j}")
+            else:
+                os.environ["PP_ENQUEUE_OUT"] = "1"
+                rc, got = self.call(j, "--num", num, "--box", art, "--out", art / f"in-{ {'plan': 'build', 'accept': 'render', 'finish': 'judge'}.get(j, 'none')}")
+                ready = got.get("ready") == "yes"
+            res[j] = "failure" if rc else "success"
+        if num and "failure" in res.values():
+            os.environ["NEEDS"] = json.dumps({k: {"result": v} for k, v in res.items()})
+            self.assertEqual(self.call("fail", "--num", num, "--box", art)[0], 0)
+        self.control = json.loads((self.t / "control.json").read_text(encoding="utf-8"))
+        return res
+
+    def render(self, w):
+        self.assertTrue((w / "film/draw/videos/film/scene.js").is_file())
+        self.assertFalse((w / "film/music").exists() or (w / "music/draw").exists())
+        r = w / "result"
+        r.mkdir()
+        mp4, wav = W.small_film(SHARED.name)
+        shutil.copyfile(mp4, r / "film.mp4")
+        shutil.copyfile(wav, r / "mix.wav")
+        iid = (w / "music/id").read_text()
+        rows = json.loads((w / "music/music/catalogue.json").read_text())
+        for n, x in {"findings.txt": "check done, 0 findings\n", "jumps.txt": "no jumps\n", "words.json": json.dumps(W.WORDS), "log.txt": "fine",
+                     "report.json": json.dumps({"gates": {"loud": {"ok": True, "value": -14}}, "instruments": {"harp": "x"}}),
+                     "catalogue.json": json.dumps([x for x in rows if x["id"] != iid] + [{"id": iid}]), **self.spoil}.items():
+            (r / n).write_text(x, encoding="utf-8")
+        return 0
+
+    def state(self, n=1):
+        return self.st.json(f"work/{n}/state.json")
+
+    def queue(self):
+        q = self.t / "queue.txt"
+        return [json.loads(x) for x in q.read_text().splitlines()] if q.exists() else []
+
+    def notice(self):
+        p = self.t / "notice.txt"
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
+    # ------------------------------------------------------------ the whole way
+    def test_from_idea_to_queue(self):
+        res = self.run_once()
+        self.assertEqual(set(res.values()), {"success"}, (res, self.state()["log"]))
+        s = self.state()
+        self.assertEqual((s["step"], s["ai_calls"], s["approved"]["result"]), ("queued", 6, "PASS"))
+        self.assertEqual([x["title"] for x in self.queue()], [W.STORY["title"]])
+        self.assertIn("n0001", [x["id"] for x in self.st.json("catalogue.json")])
+        self.assertFalse([k for k in self.st.list("work/") if k.endswith((".mp4", ".tar"))])
+        self.assertIn("Show the lock sooner. (n0001)", self.st.json("lessons.json"))
+        for private in (W.STORY["title"], "brass", "Seen at", "4.5"):
+            self.assertNotIn(private, self.log)
+        self.assertEqual(self.run_once()["write"], "skipped")               # one a day
+        self.settings["new_per_day"] = 3
+        os.environ["PP_FORCE"] = ""
+        self.settings["enabled"] = "true"                                   # only the word true
+        self.assertEqual(self.run_once()["write"], "skipped")
+        self.settings["enabled"] = True
+        self.control["write"] = [W.STORY] * 3                                # the same story again is refused
+        self.run_once()
+        self.assertEqual(self.state(2)["step"], "reserved")
+        self.assertIn("too close", self.state(2)["problem"])
+
+    def test_limits_on_new_films(self):
+        self.run_once()
+        self.settings.update(new_per_day=3, day_minutes=1)
+        self.assertEqual(self.run_once()["write"], "skipped")
+
+    def test_low_score_gets_one_fix_round_then_the_better_version_goes_out(self):
+        for second, v in ((3.5, 1), (4.1, 2)):
+            with self.subTest(second=second):
+                self.setUp()
+                self.control["craft"] = [W.craft(3.9), W.craft(second)]
+                self.assertEqual(self.run_once()["queue"], "skipped")
+                self.assertEqual((self.state()["step"], self.state()["v"]), ("written", 2))
+                for _ in range(2):
+                    if self.state()["step"] != "queued":
+                        self.run_once()
+                s = self.state()
+                self.assertEqual((s["step"], s["approved"]["v"], len(self.queue())), ("queued", v, 1), s["log"])
+                self.assertEqual(s["approved"]["craft_override"], "Post it and learn.")
+                self.assertTrue(any("Fix these first" in p for n, p in self.control["prompts"] if n == "scene"))
+                self.assertLessEqual(s["ai_calls"], pipe.AI_CALLS)
+
+    def test_low_audience_score_goes_out_with_the_standing_words(self):
+        low = W.panel()
+        low["scores"]["hook"] = 3
+        self.control["panel"] = [low]
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.state()["approved"]["result"]), ("queued", "OVERRIDE"))
+
+    def test_any_other_error_of_the_score_holds_it(self):
+        bad = W.panel()
+        bad["scores"]["hook"] = 1
+        self.control["default"]["panel"] = bad
+        self.run_once()
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.queue()), ("skipped", []))
+
+    def test_a_no_never_goes_out(self):
+        """Each judge, each gate and each blocking kind, whatever the scores."""
+        cases = [("panel", W.panel(gates={**W.YES, g: False})) for g in C.GATES] + [("craft", W.craft(5, gates={**W.YES, g: False})) for g in C.GATES] + \
+                [("craft", W.craft(5, must_fix=[W.fault(k)])) for k in C.BLOCKING]
+        for who, x in cases:
+            with self.subTest(who=who, x=[g for g, ok in x["gates"].items() if not ok] or x["must_fix"][0]["kind"]):
+                self.setUp()
+                p, c = (x, W.craft(5)) if who == "panel" else (W.panel(), x)
+                about = {"film": "a", "story": "b"}
+                s = {"num": 1, "id": "n0001", "step": "judged", "v": 1, "fix_rounds": 0, "ai_calls": 6, "ai_minutes": 10, "title": "T", "attempts": {}, "pauses": {}, "log": []}
+                self.st.put_json("work/1/v1/verdict.json", {"panel": p, "craft": c, "about": about})
+                self.st.put_json("work/1/state.json", s)
+                (self.t / "studio.json").write_text(json.dumps(self.settings))
+                real, pipe.subject = pipe.subject, lambda *_: about
+                try:
+                    rc, out = self.call("decide", "--num", 1)
+                    self.assertEqual((rc, out, self.state()["step"], self.state()["v"]), (0, {}, "written", 2))
+                    s.update(fix_rounds=1)                                  # and after the fix round it is dropped
+                    self.st.put_json("work/1/state.json", s)
+                    self.assertEqual(self.call("decide", "--num", 1)[0], 1)
+                    self.assertEqual(self.st.json("work/1/last_error.json")["result"], "blocked")
+                finally:
+                    pipe.subject = real
+
+    def test_wrong_words_only(self):
+        """A wrong caption is replaced and the same film is judged again with it."""
+        self.control["craft"] = [W.craft(4.6, gates={**W.YES, "not_misleading": False}, must_fix=[W.fault("misleading", "copy")],
+                                         new_copy={"title": "One key, one night", "caption": ""}), W.craft(4.6)]
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.state()["v"]), ("filmed", 1))
+        self.run_once()
+        self.assertEqual([x["title"] for x in self.queue()], ["One key, one night"])
+
+    def test_raised_issue_needs_its_own_answer(self):
+        self.control["default"]["panel"] = W.panel(trust_issues=["The door looks like a bank."])
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.state()["attempts"]), ("filmed", {"judge@1": 1}))
+        self.control["craft"] = [W.craft(answers=[{"id": "T1", "real": False, "why": "It is a shop."}])]
+        self.run_once()
+        self.assertEqual(self.state()["step"], "queued")
+
+    def test_a_judge_who_said_no_before_the_limit_is_not_forgotten(self):
+        self.control["panel"], self.control["craft"] = [W.panel(gates={**W.YES, "safe": False})], ["limit"]
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.queue()), ("skipped", []))
+
+    # ------------------------------------------------------------ limits, crashes
+    def test_usage_limit_waits_and_then_goes_on(self):
+        self.control["score"] = ["limit"] * 9
+        self.run_once()
+        s = self.state()
+        self.assertEqual((s["step"], s["attempts"], s["pauses"]), ("written", {}, {"build": 1}))
+        self.assertEqual(set(self.run_once().values()) - {"success"}, {"skipped"})      # not before its time
+        self.control["score"] = []
+        s["wait_until"] = "2020-01-01T00:00:00+00:00"
+        self.st.put_json("work/1/state.json", s)
+        self.run_once()
+        self.assertEqual(self.state()["step"], "queued")
+        self.assertEqual(sum(n == "scene" for n, _ in self.control["prompts"]), 1)      # the finished pictures were kept
+
+    def test_usage_limit_does_not_loop(self):
+        self.control["default"]["write"] = "limit"
+        for i in range(pipe.PAUSES + 2):
+            self.run_once()
+            s = self.state()
+            if s.get("wait_until"):
+                s["wait_until"] = "2020-01-01T00:00:00+00:00"
+                self.st.put_json("work/1/state.json", s)
+        self.assertEqual(self.state()["step"], "skipped")
+        self.assertEqual(len(self.control["prompts"]), pipe.PAUSES + 1)
+
+    def test_every_job_that_breaks_twice_ends_the_film(self):
+        for j in JOBS:
+            with self.subTest(job=j):
+                self.setUp()
+                for _ in range(2):
+                    self.run_once(crash=(j,))
+                want = "held" if j == "queue" else "skipped"
+                self.assertEqual((self.state()["step"], self.queue()), (want, []), self.state()["log"])
+                self.assertIn("n0001", self.notice())
+                self.assertLessEqual(self.state()["ai_calls"], pipe.AI_CALLS)
+
+    def test_one_crash_is_mended(self):
+        for j in JOBS:
+            with self.subTest(job=j):
+                self.setUp()
+                self.run_once(crash=(j,))
+                self.run_once()
+                self.assertEqual((self.state()["step"], len(self.queue())), ("queued", 1), self.state()["log"])
+
+    def test_a_kit_that_is_not_the_pinned_one(self):
+        (self.t / "store/kit" / self.settings["kit"]).write_bytes(box.pack(self.t / "store"))
+        for _ in range(3):
+            self.run_once()
+        self.assertEqual((self.state()["step"], self.control.get("prompts")), ("skipped", None))
+        self.assertIn("not the pinned one", self.notice())
+
+    def test_builder_must_pass_its_checks(self):
+        self.control["default"]["scene"] = {"files": {"draw/videos/film/timing.json": W.TIMING, "draw/videos/film/scene.js": "// BROKEN scene here"}}
+        self.run_once()
+        self.assertIn("film-check does not pass", self.state()["problem"])
+        self.run_once()
+        self.assertEqual(self.state()["step"], "skipped")
+        self.assertIn("was not accepted by the checks", [p for n, p in self.control["prompts"] if n == "scene"][-1])
+
+    def test_the_real_film_is_checked_again(self):
+        for spoil, why in (({"findings.txt": "run: ana nf slides (px per frame) n 9 from 1.0 to 2.0 max 4.0\ncheck done, 1 findings"}, "slides"),
+                           ({"findings.txt": "nothing"}, "did not finish"), ({"words.json": '["BUY NOW"]'}, "BUY NOW"), ({"mix.wav": "no sound"}, "joining")):
+            with self.subTest(why=why):
+                self.setUp()
+                self.spoil = spoil
+                self.run_once()
+                self.assertEqual(self.queue(), [])
+                self.assertIn(why, " ".join(self.state()["log"]))
+
+    def test_tools_beyond_the_named_ones_stop_the_call(self):
+        self.control["live_tools"] = ["Bash"]
+        self.run_once()
+        self.assertIn("tool lock failed", " ".join(self.state()["log"]))
+
+
+class Rules(unittest.TestCase):
+    CFG = {"banned": ["famous writer"]}
+
+    def test_story(self):
+        self.assertEqual(C.story_errors(agent.check(W.STORY, C.STORY), self.CFG, []), [])
+
+        def bad(want, **kw):
+            s = copy.deepcopy(W.STORY)
+            s.update(kw)
+            self.assertTrue([x for x in C.story_errors(s, self.CFG, []) if want in x], (want, C.story_errors(s, self.CFG, [])))
+        bad("dash", title="A key \u2014 one night")
+        bad("drop", caption="The famous writer said so. What now?")
+        bad("question", caption="No question in this one at all.")
+        bad("hashtags", hashtags=["#Up", "#a", "#b"])
+        bad("the turn", turn=8)
+        bad("last line", last_line="These are other words entirely")
+        shots = copy.deepcopy(W.STORY["shots"])
+        shots[0]["text"] = []
+        bad("needs a title", shots=shots)
+        shots[1]["t"] = 0.2
+        bad("shots start", shots=shots)
+
+    def test_timing_and_source(self):
+        story, t = W.STORY, W.TIMING
+        C.timing(t, story)
+        for kw in ({"duration": 27}, {"duration": 30.001}, {"files": ["../../../secret.js"]}, {"shots": t["shots"][:-1]}, {"turn": 3}, {"extra": 1}, {"events": []}, {"cover": 99}):
+            with self.subTest(kw=kw), self.assertRaises(C.Bad):
+                C.timing({**t, **kw}, story)
+        for x in ("Math.random()", "fetch('x')", "new Date()", "document.createElement('script')", "import('x')", "eval('1')", "'https://x'"):
+            with self.subTest(x=x), self.assertRaises(C.Bad):
+                C.source(b"const a = 1; /* long enough */ " + x.encode(), "scene.js")
+
+    def test_score(self):
+        ok = W.score("n1")
+        C.score(ok, W.TIMING, "n1")
+        for kw in ({"id": "n2"}, {"length_s": 31}, {"turn": {"t": 17}}, {"effects": ok["effects"][1:]}):
+            with self.subTest(kw=kw), self.assertRaises(C.Bad):
+                C.score({**ok, **kw}, W.TIMING, "n1")
+
+    def test_limit_words(self):
+        import subscription
+        line = lambda x: [json.dumps({"type": "result", "is_error": True, "result": x})]
+        for x in ("You've hit your weekly limit \u00b7 resets 8am", "Claude usage limit reached", "5-hour limit reached"):
+            self.assertEqual(subscription.classify(line(x), 1), 75, x)
+        for x in ("rate_limit", "You hit your rate limit", "429", "context limit reached", "overloaded", "invalid login"):
+            self.assertEqual(subscription.classify(line(x), 1), 1, x)
+
+
+class Store(unittest.TestCase):
+    """GitHub played by a dictionary: uploads that vanish, deletes that fail, a release that turns public."""
+
+    def setUp(self):
+        os.environ["STATE_KEY"] = "k" * 40
+        self.addCleanup(os.environ.pop, "STATE_KEY", None)
+        self.assets, self.n, self.draft, self.broken = {}, 0, True, set()
+
+    def gh(self, *a):
+        a = list(a)
+        if a[:2] == ["release", "upload"]:
+            p = Path(a[-1])
+            self.n += 1
+            if "upload" in self.broken:
+                self.assets[self.n] = (p.name, b"", "starter")
+                return 1, b""
+            for k in [k for k, v in self.assets.items() if v[0] == p.name]:
+                del self.assets[k]
+            self.assets[self.n] = (p.name, p.read_bytes(), "uploaded")
+            return 0, b""
+        path = a[-1]
+        if "-X" in a:
+            if "delete" in self.broken:
+                return 1, b""
+            del self.assets[int(path.rsplit("/", 1)[1])]
+            return 0, b""
+        if "releases/assets/" in path:
+            return 0, self.assets[int(path.rsplit("/", 1)[1])][1]
+        if "/assets?" in path:
+            return 0, json.dumps([{"id": k, "name": v[0], "size": len(v[1]), "state": v[2]} for k, v in self.assets.items()]).encode()
+        return 0, json.dumps([{"id": 7, "tag_name": "studio", "draft": self.draft}]).encode()
+
+    def open(self):
+        return S.ReleaseStore("a/b", self.gh, lambda _: None)
+
+    def test_store(self):
+        st = self.open()
+        st.put("work/1/a.json", b"one")
+        st.put("work/1/a.json", b"two")
+        self.assertEqual((self.open().get("work/1/a.json"), len(self.assets), self.open().list("work/")), (b"two", 1, ["work/1/a.json"]))
+        self.assertNotIn(b"two", next(iter(self.assets.values()))[1])
+        self.broken = {"delete"}
+        st.put("work/1/a.json", b"three")
+        self.assertEqual((self.open().get("work/1/a.json"), len(self.assets)), (b"three", 2))
+        self.broken = {"upload"}
+        with self.assertRaises(S.StoreError):
+            st.put("work/1/a.json", b"four")
+        self.broken = set()
+        self.assertEqual(self.open().get("work/1/a.json"), b"three")
+        st = self.open()
+        st.put("work/1/a.json", b"five")
+        self.assertEqual((self.open().get("work/1/a.json"), len([v for v in self.assets.values() if v[2] == "uploaded"])), (b"five", 1))
+        st.delete("work/1/a.json")
+        self.assertIsNone(self.open().get("work/1/a.json"))
+        for bad in ("../x", "a//b", "A", "a__1", "a-b"):
+            with self.assertRaises(ValueError):
+                st.put(bad, b"")
+        self.draft = False
+        with self.assertRaises(S.StoreError):
+            self.open()
+
+    def test_a_swapped_file_is_refused(self):
+        st = self.open()
+        st.put("a", b"one")
+        st.put("b", b"two")
+        x, y = sorted(self.assets)
+        self.assets[x], self.assets[y] = (self.assets[x][0], self.assets[y][1], "uploaded"), (self.assets[y][0], self.assets[x][1], "uploaded")
+        with self.assertRaises(box.BadBox):
+            self.open().get("a")
+
+
+class Boxes(unittest.TestCase):
+    def test_only_sealed_files_leave(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "out"
+            self.assertFalse(box.verify(out))
+            box.move_in(out, "a.box", box.seal(b"x" * 100, "k" * 40, "l"))
+            self.assertTrue(box.verify(out))
+            (out / "b.box").write_bytes(b"plain")
+            self.assertFalse(box.verify(out))
+        blob = box.seal(b"hello", "k" * 40, "l")
+        for b, label in ((blob[:-1], "l"), (blob, "m"), (blob[:-3] + b"abc", "l")):
+            with self.assertRaises(box.BadBox):
+                box.unseal(b, "k" * 40, label)
+
+
+class Workflow(unittest.TestCase):
+    """Who may see which secret, read from the file itself."""
+
+    def test_secrets(self):
+        y = (ROOT / ".github/workflows/studio.yml").read_text(encoding="utf-8")
+        jobs = {m[1]: m[2] for m in re.finditer(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", y[y.index("\njobs:"):])}
+        self.assertEqual(set(jobs), {"reserve", "alert", *JOBS, "fail"})
+        tg = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"}
+        store = {"STATE_KEY"}
+        want = {"reserve": store, "alert": tg, "write": {"STATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "plan": store, "build": {"STATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "accept": store,
+                "render": store, "finish": store, "judge": {"STATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "decide": store, "queue": {"STATE_KEY", "CONFIG", *tg}, "fail": {"STATE_KEY", *tg}}
+        for j, body in jobs.items():
+            with self.subTest(job=j):
+                self.assertEqual(set(re.findall(r"secrets\.(\w+)", body)), want[j])
+                steps = re.split(r"(?m)^      - ", body)[1:]
+                self.assertIn("persist-credentials: false", steps[0])
+                untrusted = j in ("write", "build", "render", "judge")
+                self.assertEqual("contents: read" in body.split("steps:")[0], untrusted or j == "alert")
+                for s in steps:
+                    name = s.split("\n")[0]
+                    if untrusted and "STATE_KEY" in s:
+                        self.assertIn("Open the bundle", name)
+                    if "CLAUDE_CODE_OAUTH_TOKEN" in s:
+                        self.assertIn("The AI's work", name)
+                    if untrusted:
+                        self.assertNotIn("github.token", s)
+                    for u in re.findall(r"uses: (\S+)", s):
+                        self.assertRegex(u, r"@[0-9a-f]{40}$")
+                    if "upload-artifact" in s:
+                        self.assertIn("steps.sealed.outcome == 'success'", s)
+                self.assertIn("timeout-minutes", body)
+        self.assertNotIn("pull_request", y)
+        self.assertIs(json.loads((ROOT / "studio.json").read_text())["enabled"] in (True, False), True)
+
+
+if __name__ == "__main__":
+    unittest.main()

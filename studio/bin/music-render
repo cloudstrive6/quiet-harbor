@@ -1,0 +1,7 @@
+#!/bin/bash
+# Plays the score.  music-render <folder with music/, id>
+set -euo pipefail
+cd "$1"; id=$(cat id); mkdir -p r
+( cd music
+  "$PP_PY" compose.py render "videos/$id.json" --out out
+  mv "out/$id/${id}_with_effects.wav" ../r/mix.wav; mv "out/$id/provenance.json" ../r/report.json; mv catalogue.json ../r/ )
