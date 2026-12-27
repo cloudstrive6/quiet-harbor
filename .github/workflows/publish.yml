@@ -66,3 +66,17 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+  # GitHub drops most of the studio's own scheduled starts. The outside timer starts this file on time, so it wakes the studio too.
+  # The studio decides by itself whether there is anything to do; it is one run at a time.
+  studio:
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write       # may start a workflow; no secret, no files
+    steps:
+      - name: Start the studio
+        run: gh workflow run studio.yml --ref main --repo "$GITHUB_REPOSITORY" || { sleep 20; gh workflow run studio.yml --ref main --repo "$GITHUB_REPOSITORY"; }
+        env:
+          GH_TOKEN: ${{ github.token }}

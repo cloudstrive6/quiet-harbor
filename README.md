@@ -116,6 +116,8 @@ Makes the films and queues them, with no PC and no person. **Off until `enabled`
 
 - **Steps.** write (writer and critic), build (animator, then composer), render, finish (join and measure), judge (blind panel and
   craft reviewer, who never see how it was made), decide, queue. Each run resumes the oldest open film from its last finished step.
+- **Clock.** Its own hourly schedule is only a backup, since GitHub drops most of those starts. The poster's outside timer wakes it at every
+  slot, and a clean run that had work starts the next one.
 - **Limits** (top of `studio/pipe.py`): 14 AI calls and 600 minutes of model time per film, 2 tries per step, 2 renders per version, 1 fix
   round, 3 waits for a usage limit. `studio.json` caps new films and model minutes per 24 hours, and the number waiting.
 - **What stops a film.** Anything unsafe, misleading, copied or broken, whatever its scores. A low score alone gets one fix round, then

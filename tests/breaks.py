@@ -71,8 +71,9 @@ BREAKS = [
     ("used video queued again", "enqueue.py", ' or (rel and rel.get("name") == "used")', ""),
     ("crash report always", YML, "if: failure()", "if: always()"),
     ("crash report never", YML, "if: failure()", "if: cancelled()"),
-    ("runs on forks", YML, " && github.event.repository.fork == false", ""),
-    ("runs on any branch", YML, "github.ref == 'refs/heads/main' && ", ""),
+    ("runs on forks", YML, "    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 60", "    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 60"),
+    ("runs on any branch", YML, "    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 60", "    if: github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 60"),
+    ("studio woken on forks", YML, "    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5", "    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5"),
     ("runs overlap", YML, "group: publish\n", "group: publish-${{ github.run_id }}\n"),
     ("hung run never reported", YML, "        timeout-minutes: 50 ", "        # "),
 ]

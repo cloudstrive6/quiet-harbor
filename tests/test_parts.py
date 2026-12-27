@@ -216,7 +216,8 @@ class Workflow(unittest.TestCase):
                 self.assertFalse(v and re.search(r":\s", v[1].split(" #")[0]), line)
         # one run at a time, only on main of this repo, and a red run always reports
         self.assertRegex(w, r"(?m)^concurrency:\n  group: publish\n  cancel-in-progress: false\n")
-        self.assertRegex(w, r"(?m)^    if: github\.ref == 'refs/heads/main' && github\.event\.repository\.fork == false\n    runs-on")
+        guarded = re.findall(r"(?m)^    if: github\.ref == 'refs/heads/main' && github\.event\.repository\.fork == false\n    runs-on", w)
+        self.assertEqual((len(guarded), len(re.findall(r"(?m)^    runs-on", w))), (2, 2))
         self.assertRegex(w, r"(?m)^      - name: Report a failed run\n        if: failure\(\)\n        run: python3 -m harbor crashed\n")
         self.assertNotIn("continue-on-error", w)
         job, step = int(re.search(r"(?m)^    timeout-minutes: (\d+)", w)[1]), re.search(r"- name: Run\n        timeout-minutes: (\d+)", w)

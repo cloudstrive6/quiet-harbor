@@ -8,6 +8,7 @@ name: studio
 #   build                                    the Claude login, which stays with the runner's user: the AI gets a stand-in value and a
 #                                            proxy that puts the real one on (proxy.py)
 #   render                                   no key in any step that runs AI-written code
+#   next                                     may start this workflow again; no secret, no files
 #   queue                                    the store and the poster's settings; no AI and no posting login
 # STATE_KEY never enters an AI or render job. BOX_KEY opens only the bundles between jobs, and there only the step "Open the bundle"
 # sees it, before any of that code runs. The results are sealed with a
@@ -412,3 +413,17 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: /usr/bin/python3 studio/pipe.py fail --box in
+
+  # After a clean run that had work, look for more at once. It stops by itself: a run with nothing to do has no film number, a red run
+  # waits for the next timer, and studio.json caps films and model minutes per 24 hours.
+  next:
+    needs: [reserve, write, plan, build, accept, render, finish, judge, decide, queue]
+    if: ${{ always() && github.event.repository.fork == false && needs.reserve.outputs.num != '' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { actions: write }
+    steps:
+      - name: Start the studio
+        run: gh workflow run studio.yml --ref main --repo "$GITHUB_REPOSITORY" || { sleep 20; gh workflow run studio.yml --ref main --repo "$GITHUB_REPOSITORY"; }
+        env:
+          GH_TOKEN: ${{ github.token }}

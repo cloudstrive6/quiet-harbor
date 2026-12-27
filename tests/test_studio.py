@@ -617,10 +617,26 @@ class Boxes(unittest.TestCase):
 class Workflow(unittest.TestCase):
     """Who may see which secret, read from the file itself."""
 
+    def starter(self, body):
+        """A job that starts the studio: no secret, no files, one right, and never forced past the switch."""
+        self.assertNotIn("secrets.", body)
+        self.assertNotIn("uses:", body)
+        self.assertNotIn("force", body)
+        self.assertRegex(body, r"permissions:\s*\{?\s*actions: write")
+        self.assertNotRegex(body, r"contents:")
+        self.assertIn("gh workflow run studio.yml --ref main", body)
+        self.assertIn("timeout-minutes: 5", body)
+
     def test_secrets(self):
         y = (ROOT / ".github/workflows/studio.yml").read_text(encoding="utf-8")
         jobs = {m[1]: m[2] for m in re.finditer(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", y[y.index("\njobs:"):])}
-        self.assertEqual(set(jobs), {"reserve", "alert", *JOBS, "fail"})
+        self.assertEqual(set(jobs), {"reserve", "alert", *JOBS, "fail", "next"})
+        self.starter(jobs.pop("next"))
+        self.assertIn("needs.reserve.outputs.num != '' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')", y)     # or it never stops
+        p = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+        body = p[p.index("\n  studio:\n"):]
+        self.starter(body)
+        self.assertNotIn("needs:", body)                # a failed post must not stop the studio
         tg = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"}
         store = {"STATE_KEY", "BOX_KEY"}
         want = {"reserve": store, "alert": tg, "write": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "plan": store, "build": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "accept": store,
