@@ -159,7 +159,7 @@ def close(st, s):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(st.get(k))
         st.put(ar, box.pack(t))
-    row = {x: s.get(x) for x in ("num", "id", "step", "title", "truth", "object", "created", "ai_minutes", "ai_calls", "approved")}
+    row = {x: s.get(x) for x in ("num", "id", "step", "title", "truth", "object", "created", "ai_minutes", "ai_worth", "ai_calls", "approved")}
     st.put_json("index.json", [x for x in st.json("index.json", []) if x["num"] != s["num"]] + [row])
     sweep(st, s)
 
@@ -243,6 +243,9 @@ def settle(s, status, stage):
     if name == stage and whole(status.get("calls"), c) and whole(status.get("minutes"), m):
         s["ai_calls"] -= c - status["calls"]
         s["ai_minutes"] -= m - status["minutes"]
+    v = status.get("usd")
+    if name == stage and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1000:
+        s["ai_worth"] = round(s.get("ai_worth", 0) + v, 2)     # at API prices; only a measure, nothing is paid
 
 
 # ------------------------------------------------------------------ what each untrusted job gets
@@ -452,7 +455,7 @@ def ai_job(stage):
             except Exception as e:
                 result, why, rc = "failed", f"{type(e).__name__}: {e}", 1
             wj(res / "status.json", {"stage": stage, "result": result, "reason": why[:1500], "calls": agent.CALLS["n"],
-                                     "minutes": -int(-agent.CALLS["seconds"] // 60), **EXTRA})
+                                     "minutes": -int(-agent.CALLS["seconds"] // 60), "usd": round(agent.CALLS["usd"], 2), **EXTRA})
             print(f"{stage}: {result}")
             return rc
         return run

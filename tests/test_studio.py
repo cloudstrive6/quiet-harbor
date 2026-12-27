@@ -148,6 +148,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(set(res.values()), {"success"}, (res, self.state()["log"]))
         s = self.state()
         self.assertEqual((s["step"], s["ai_calls"], s["approved"]["result"]), ("queued", 6, "PASS"))
+        self.assertGreaterEqual(s["ai_worth"], 6.0)
         self.assertEqual([x["title"] for x in self.queue()], [W.STORY["title"]])
         self.assertEqual(["old", "n0001"], [x["id"] for x in self.st.json("catalogue.json")])
         self.assertEqual(self.st.list("work/"), [])

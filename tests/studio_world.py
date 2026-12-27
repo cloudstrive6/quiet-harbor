@@ -118,7 +118,7 @@ def play_claude(control, args):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
         x = {}
-    print(json.dumps({"type": "result", "is_error": False, "result": "done", "structured_output": x}))
+    print(json.dumps({"type": "result", "is_error": False, "result": "done", "total_cost_usd": 1.5, "structured_output": x}))
     return 0
 
 

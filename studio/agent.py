@@ -39,7 +39,7 @@ def reset(calls=99, minutes=600):
     """A new job: nothing used yet, and this much allowed. Every call that starts counts, a refused one too: a call that ran
     for hours and then met the limit used the subscription like any other."""
     CALLS.clear()
-    CALLS.update(n=0, seconds=0.0, max_calls=calls, max_seconds=minutes * 60)
+    CALLS.update(n=0, seconds=0.0, usd=0.0, max_calls=calls, max_seconds=minutes * 60)
 
 
 reset()
@@ -123,6 +123,19 @@ DENY = ("Monitor", "PushNotification", "RemoteTrigger", "DesignSync", "Bash", "P
         "NotebookEdit", "Agent", "Task", "CronCreate", "ScheduleWakeup", "WebSearch", "WebFetch")
 
 
+def _worth(lines):
+    """What the call would cost at API prices, as Claude Code itself says. Nothing is charged: it only tells how much of the subscription a film takes."""
+    for ln in reversed(lines):
+        if '"total_cost_usd"' in ln:
+            try:
+                v = json.loads(ln).get("total_cost_usd")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1000:
+                return v
+    return 0.0
+
+
 def _stream(cmd, stdin, cwd, env, timeout, tools, halt=()):
     """Run Claude, reading its stream as it comes. halt is a command that kills what p.kill() cannot reach (a sandbox). Returns (lines, returncode, problem, had_startup_report)."""
     try:
@@ -172,6 +185,7 @@ def _stream(cmd, stdin, cwd, env, timeout, tools, halt=()):
         timer.cancel()
     if late.is_set():
         problem = f"timed out after {timeout} s"
+    CALLS["usd"] += _worth(lines)
     return lines, p.returncode, problem, init
 
 
