@@ -34,11 +34,11 @@ import checks as C  # noqa: E402
 import store as S  # noqa: E402
 
 ATTEMPTS = 2            # tries per step
-AI_CALLS = 14           # AI calls per film, hard cap (a normal film needs 6); a call that met the usage limit counts too
+AI_CALLS = 18           # AI calls per film, hard cap (a normal film needs 6); a call that met the usage limit counts too
 AI_MINUTES = 600        # minutes of model time per film, hard cap
 PAUSES = 3              # waits for a usage limit per step; at the next one the film is dropped
 RENDERS = 2             # render runs per version
-FIX_ROUNDS = 1          # trips back to the builder per film
+FIX_ROUNDS = 2          # trips back to the builder per film; the second only for something broken, never for a low score
 WRITE_ROUNDS, CRITIC_ROUNDS = 3, 2
 STAGE_CALLS = {"write": WRITE_ROUNDS + CRITIC_ROUNDS, "build": 2, "judge": 2}
 STAGE_MINUTES = {"write": 90, "build": 280, "judge": 80}
@@ -775,7 +775,7 @@ def cmd_finish(a, st, s, tmp):
 # ------------------------------------------------------------------ decide (no AI)
 def back_to_build(st, s, notes):
     if s["fix_rounds"] >= FIX_ROUNDS:
-        raise Stop("still wrong after the fix round: " + "; ".join(notes)[:1000])
+        raise Stop("still wrong after the last fix round: " + "; ".join(notes)[:1000])
     if not can_mend(s):
         raise Stop("wrong, and the cap of AI calls or minutes leaves no room to fix it: " + "; ".join(notes)[:900])
     s.update(step="written", v=s["v"] + 1, fix_rounds=s["fix_rounds"] + 1, notes=[x[:900] for x in notes][:20], problem=None, scene_done=None)
@@ -843,12 +843,14 @@ def cmd_decide(a, st, s, tmp):
         if best and C.only_broken(panel, craft):
             use_best(st, s)
             return 0
+        if s["fix_rounds"] and not C.only_broken(panel, craft):
+            raise Stop("still refused after a fix round: " + "; ".join(faults)[:1000])
         back_to_build(st, s, faults + [f"said by the panel: {x}" for x in panel["trust_issues"]] + low + wishes)
         return 0
     if best and best["craft"] > points:
         use_best(st, s)
         return 0
-    if points < CRAFT_PASS and can_mend(s):
+    if points < CRAFT_PASS and not s["fix_rounds"] and can_mend(s):
         s["best"] = {"v": s["v"], "craft": points}
         back_to_build(st, s, low + wishes)
         return 0

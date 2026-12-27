@@ -219,10 +219,14 @@ class Studio(unittest.TestCase):
                 try:
                     rc, out = self.call("decide", "--num", 1)
                     self.assertEqual((rc, out, self.state()["step"], self.state()["v"]), (0, {}, "written", 2))
-                    s.update(fix_rounds=1)                                  # and after the fix round it is dropped
-                    self.st.put_json("work/1/state.json", s)
-                    self.assertEqual(self.call("decide", "--num", 1)[0], 1)
-                    self.assertEqual(self.st.json("work/1/last_error.json")["result"], "blocked")
+                    broken = C.only_broken(p, c)                            # only broken pictures get a second round; then it is dropped
+                    for rounds in (1, 2):
+                        s.update(fix_rounds=rounds)
+                        self.st.put_json("work/1/state.json", s)
+                        more = broken and rounds == 1
+                        self.assertEqual(self.call("decide", "--num", 1)[0], 0 if more else 1)
+                        if not more:
+                            self.assertEqual(self.st.json("work/1/last_error.json")["result"], "blocked")
                 finally:
                     pipe.subject = real
 
