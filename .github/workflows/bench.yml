@@ -1,0 +1,39 @@
+name: bench
+on:
+  push:
+    branches: [bench]
+permissions: {}
+jobs:
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions: { contents: write }   # drafts are only listed to a token that may write
+    strategy:
+      fail-fast: false
+      matrix: { part: [draw, music] }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: { python-version: "3.12" }
+      - name: Open the kit
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq python3-cryptography ffmpeg > /dev/null
+          mkdir -m 0700 "$RUNNER_TEMP/k"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]|select(.tag_name=="kit-bench")|.assets[]|select(.name=="kit.box")|.id')
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/kit.box"
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;print(len(box.unpack(box.unseal(open(sys.argv[1],'rb').read(),box.state_key(),'kit'),sys.argv[2])),'files')" "$RUNNER_TEMP/kit.box" "$RUNNER_TEMP/k"
+      - name: Measure
+        run: bash "studio/bench_${{ matrix.part }}.sh" "$RUNNER_TEMP/k" 1.65.0
+      - name: Seal
+        if: always()
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.collect(sys.argv[1],['r=.']),box.state_key(),'bench'))" "$RUNNER_TEMP/k"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "bench-${{ matrix.part }}", path: out, retention-days: 1, compression-level: 0 }
