@@ -9,7 +9,8 @@ name: studio
 #                                            proxy that puts the real one on (proxy.py)
 #   render                                   no key in any step that runs AI-written code
 #   queue                                    the store and the poster's settings; no AI and no posting login
-# In AI and render jobs only the step "Open the bundle" sees STATE_KEY, before any of that code runs. The results are sealed with a
+# STATE_KEY never enters an AI or render job. BOX_KEY opens only the bundles between jobs, and there only the step "Open the bundle"
+# sees it, before any of that code runs. The results are sealed with a
 # one-time key. Nothing is cached. Logs and artifacts of this repo are public: logs say only which step ran, and every upload is
 # preceded by a look at each file.
 on:
@@ -59,6 +60,7 @@ jobs:
         if: steps.on.outputs.yes == '1'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 studio/pipe.py reserve --out out
       - name: Only sealed files may leave
@@ -100,7 +102,7 @@ jobs:
         run: bash studio/setup.sh base claude
       - name: Open the bundle
         env:
-          STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
         run: /usr/bin/python3 -I studio/box.py open --stage write --box in --work /box/w --key "$RUNNER_TEMP/once/key" --out out
       - name: The AI's work
         env:
@@ -136,6 +138,7 @@ jobs:
         id: go
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
           PP_NUM: ${{ needs.reserve.outputs.num }}
         run: /usr/bin/python3 studio/pipe.py plan --box in --out out
@@ -168,7 +171,7 @@ jobs:
         run: bash studio/sandbox.sh setup
       - name: Open the bundle
         env:
-          STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
         run: /usr/bin/python3 -I studio/box.py open --stage build --box in --work /box/w --key "$RUNNER_TEMP/once/key" --out out
       - name: Lend the folder to the AI's user
         run: |
@@ -211,6 +214,7 @@ jobs:
         id: go
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
           PP_NUM: ${{ needs.reserve.outputs.num }}
         run: /usr/bin/python3 studio/pipe.py accept --box in --out out
@@ -243,11 +247,12 @@ jobs:
         run: bash studio/sandbox.sh setup
       - name: Open the bundle
         env:
-          STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
         run: /usr/bin/python3 -I studio/box.py open --stage render --box in --work /box/w --key "$RUNNER_TEMP/once/key" --out out
       - name: Draw and play
         run: |
           mkdir -m 0700 /box/log
+          chmod 0711 /box/w      # its two parts are lent one at a time; the way to them must be open
           for part in film music; do
             bash studio/sandbox.sh lend "/box/w/$part"
             rc=0; PP_BOX_SECONDS=6600 bash studio/sandbox.sh run "/box/w/$part" "$part-render" "/box/w/$part" >> /box/log/log.txt 2>&1 || rc=$?
@@ -274,8 +279,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: { python-version: "3.12" }
       - name: Tools
-        run: bash studio/setup.sh base media
+        run: |
+          bash studio/setup.sh base media
+          python -m pip install -q --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements.txt
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true
         with: { name: out-render, path: in/out-render }
@@ -283,9 +292,10 @@ jobs:
         id: go
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
           PP_NUM: ${{ needs.reserve.outputs.num }}
-        run: /usr/bin/python3 studio/pipe.py finish --box in --out out
+        run: python studio/pipe.py finish --box in --out out
       - name: Only sealed files may leave
         id: sealed
         if: success()
@@ -309,7 +319,7 @@ jobs:
         run: bash studio/setup.sh base claude
       - name: Open the bundle
         env:
-          STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
         run: /usr/bin/python3 -I studio/box.py open --stage judge --box in --work /box/w --key "$RUNNER_TEMP/once/key" --out out
       - name: The AI's work
         env:
@@ -347,6 +357,7 @@ jobs:
         id: go
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
           PP_NUM: ${{ needs.reserve.outputs.num }}
         run: /usr/bin/python3 studio/pipe.py decide --box in --out out
@@ -369,6 +380,7 @@ jobs:
       - name: Hand it to the poster
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
           PP_NUM: ${{ needs.reserve.outputs.num }}
           CONFIG: ${{ secrets.CONFIG }}
@@ -393,6 +405,7 @@ jobs:
       - name: Count it and tell the owner
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          BOX_KEY: ${{ secrets.BOX_KEY }}
           GH_TOKEN: ${{ github.token }}
           PP_NUM: ${{ needs.reserve.outputs.num }}
           NEEDS: ${{ toJSON(needs) }}

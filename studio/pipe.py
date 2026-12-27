@@ -1,8 +1,8 @@
 """One film, from idea to the waiting queue, with nobody at a keyboard. Each command is a job or step of .github/workflows/studio.yml.
 
 Trusted jobs (reserve, plan, accept, finish, decide, queue, fail) read the private store and never run anything an AI wrote.
-AI jobs (write, build, judge) hold only the Claude login, and the render job holds no key at all. They get a sealed bundle and
-give a sealed bundle back (box.py), and what comes back is untrusted data (checks.py).
+AI jobs (write, build, judge) hold the Claude login; they and the render job also hold BOX_KEY, which opens nothing but the bundles
+between the jobs of a run (box.py). None of them holds STATE_KEY. What they give back is untrusted data (checks.py).
 
 State of each film: work/<num>/state.json. Steps:
   reserved > written > built > filmed > judged > ready > queued      (or skipped, or held)
@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -107,7 +108,10 @@ def ver(s, name, v=None):
 
 
 def items(st):
-    return sorted((st.json(k) for k in st.list("work/") if re.fullmatch(r"work/\d+/state\.json", k)), key=lambda x: x["num"])
+    """Every film: the open ones by their state, the closed ones by their row in one small index."""
+    rows = {x["num"]: x for x in st.json("index.json", [])}
+    rows.update({x["num"]: x for x in (st.json(k) for k in st.list("work/") if re.fullmatch(r"work/\d+/state\.json", k))})
+    return [rows[n] for n in sorted(rows)]
 
 
 def save(st, s):
@@ -141,14 +145,27 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def forget(st, s):
-    """The large files of a film that is queued or dropped. The small ones stay as its history."""
-    for k in st.list(wk(s, "")):
-        if k.endswith((".mp4", ".tar", ".wav")):
-            try:
-                st.delete(k)
-            except Exception as e:
-                print("could not remove an old work file:", type(e).__name__)
+def close(st, s):
+    """A film that is queued or dropped: its small files go into an archive of 25 films, one row into the index, and the rest away.
+    GitHub allows 1000 files in a release, so files must not pile up. Safe to repeat: reserve does it again if it was cut off."""
+    ar, mine = f"old/{(s['num'] - 1) // 25}.tar", wk(s, "")
+    with tempfile.TemporaryDirectory() as t:
+        old = st.get(ar)
+        if old:
+            box.unpack(old, t)
+        for k in st.list(mine):
+            if not k.endswith((".mp4", ".tar", ".wav", ".jpg")):
+                p = Path(t) / str(s["num"]) / k[len(mine):]
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(st.get(k))
+        st.put(ar, box.pack(t))
+    row = {x: s.get(x) for x in ("num", "id", "step", "title", "truth", "object", "created", "ai_minutes", "ai_calls", "approved")}
+    st.put_json("index.json", [x for x in st.json("index.json", []) if x["num"] != s["num"]] + [row])
+    for k in sorted(st.list(mine), key=lambda k: k.endswith("/state.json")):        # the state last
+        try:
+            st.delete(k)
+        except Exception as e:
+            print("could not remove an old work file:", type(e).__name__)
 
 
 def kit(st, dest) -> Path:
@@ -323,6 +340,9 @@ def cmd_reserve(a):
         return 0
     st, t = S.open_store(), now()
     all_ = items(st)
+    for x in all_:
+        if x["step"] in ("queued", "skipped") and st.list(wk(x, "")):       # its closing was cut off
+            close(st, st.json(wk(x, "state.json")) or x)
     waiting = [s for s in all_ if s["step"] in NEXT]
     open_ = sorted((s for s in waiting if not s.get("wait_until") or dt.datetime.fromisoformat(s["wait_until"]) <= t),
                    key=lambda s: (-list(NEXT).index(s["step"]), s["num"]))          # what is nearly done first
@@ -438,24 +458,25 @@ def cmd_write(a, work, res):
             "\n\n## Already told (never repeat a truth, an object or a title)\n" + bullets(f"{x['title']}: {x['truth']} Object: {x['object']}" for x in ctx["past"]) +
             (f"\n\n## Why the last try was refused\n{ctx['problem']}" if ctx["problem"] else ""))
     note, story, critics = "", None, 0
-    for _ in range(WRITE_ROUNDS):
+    for n in range(WRITE_ROUNDS):
         story = agent.run("write", base + (f"\n\n## Fix this draft\nProblems:\n{note}\n\nDraft:\n{json.dumps(story, ensure_ascii=False)}" if note else ""),
                           C.STORY, timeout=1500)
         errs = C.story_errors(story, cfg, ctx["past"])
         if errs:
             note = bullets(errs)
             continue
-        if critics == CRITIC_ROUNDS:
-            break
         critics += 1
+        last = critics == CRITIC_ROUNDS or n == WRITE_ROUNDS - 1
         said = agent.run("critic", md("critic.md") + "\n\nThe story:\n" + json.dumps(story, ensure_ascii=False), C.CRITIC, timeout=1200)
         good = said["safe"] and said["honest"]
         # the last critic may still wish for more; only a story that is unsafe or untrue stops here
-        if good and (not said["must_change"] or critics == CRITIC_ROUNDS):
+        if good and (not said["must_change"] or last):
             wj(res / "story.json", story)
             wj(res / "critic.json", said)
             return
         note = bullets(said["must_change"] + [f"it can be read as: {x}" for x in said["could_be_read_as"]] + ([] if good else ["the critic calls it unsafe or untrue: " + said["why"]]))
+        if last:                                # a draft that nobody could judge is not worth writing
+            break
     raise agent.Failed("no story passed: " + note[:1200])
 
 
@@ -481,25 +502,32 @@ def cmd_build(a, work, res):
     """Two calls: the pictures first, then the music for the times the pictures ended up with. Work that already passes is kept."""
     iid = (work / "id").read_text(encoding="utf-8").strip()
     notes = (work / "notes.md").read_text(encoding="utf-8")
-    fix = "# Fix these first" in notes or "not accepted by the checks" in notes
+    # what the checks below can see decides by itself; anything else that was refused needs new work
+    said = notes.partition("not accepted by the checks\n- ")[2]
+    fix = "# Fix these first" in notes or bool(said and not re.match(r"(film-check|score-check|scene|score|the build job)\b", said))
     tail = "\n\n## Lessons from earlier films\n" + bullets(rj(work / "lessons.json")) + ("\n\n" + notes if notes else "")
     pre = json.loads(os.environ.get("PP_SANDBOX_AI", "[]")) or ["bash", str(HERE / "sandbox.sh"), "ai", str(work)]
     halt = () if os.environ.get("PP_SANDBOX_AI") else ["bash", str(HERE / "sandbox.sh"), "stop"]
     film, score = work / "draw/videos/film", work / "music/videos" / f"{iid}.json"
+    # read before the folder is lent: afterwards these names may be links to anything
+    briefs = {n: (work / f"{n}.md").read_text(encoding="utf-8").replace("{id}", iid) + tail for n in ("scene", "score")}
 
     def ask(name, minutes):
-        agent.build(name, (work / f"{name}.md").read_text(encoding="utf-8").replace("{id}", iid) + tail, HERE, prefix=pre, turns=500, timeout=minutes * 60,
-                    sock=json.loads(os.environ.get("PP_SOCK", '"/box/proxy/sock"')), halt=halt)
+        try:
+            agent.build(name, briefs[name], HERE, prefix=pre, turns=500, timeout=minutes * 60,
+                        sock=json.loads(os.environ.get("PP_SOCK", '"/box/proxy/sock"')), halt=halt)
+        except agent.Failed as e:               # out of time or turns: what it left may still be good, and the check says so
+            if not re.search(r": (timed out after|used all its turns)", str(e)):
+                raise
 
     def keep():
-        for n in FILM:
-            if (film / n).is_file() and not (film / n).is_symlink() and (film / n).stat().st_size < 1 << 20:
-                shutil.copyfile(film / n, res / n)
-        if score.is_file() and not score.is_symlink() and score.stat().st_size < 1 << 20:
-            shutil.copyfile(score, res / "score.json")
+        for p, name in [(film / n, n) for n in FILM] + [(score, "score.json")]:
+            b = box.plain(work, p)              # never through a link, on any part of the way
+            if b is not None and len(b) < 1 << 20:
+                (res / name).write_bytes(b)
 
     def passes(tool):
-        rc, out = cage("run", work, tool, seconds=1500)
+        rc, out = cage("run", work, tool, seconds=600)
         return "" if rc == 0 else f"{tool} does not pass: {wrong(out)}"
     try:
         if fix or not (film / "scene.js").is_file() or passes("film-check"):
@@ -529,10 +557,11 @@ def cmd_judge(a, work, res):
                       C.panel_schema([x["area"] for x in ctx["areas"]]), images=[look / x["file"] for x in idx["whole"]], timeout=1800)
     wj(res / "panel.json", panel)
     issues = [{"id": f"T{i + 1}", "issue": x} for i, x in enumerate(panel["trust_issues"])]
-    every = idx["whole"] + idx["close"]
-    craft = agent.run("craft", md("craft.md") + f"\n\nThe first {len(idx['whole'])} sheets are the whole film. The others show each cut (last and first frame) and each contact (before, at, after).\n" +
+    every = idx["whole"] + idx["close"] + idx["extra"]
+    craft = agent.run("craft", md("craft.md") + f"\n\nThe first {len(idx['whole'])} sheets are the whole film. The next {len(idx['close'])} show each cut (last and first frame) and each contact (before, at, after). "
+                      "The last ones are single frames from anywhere; something that shows for a moment only and does not belong is a fault.\n" +
                       key(every) + "\n\nThe post:\n" + post + "\n\nThe planned story:\n" + json.dumps({x: story[x] for x in ("truth", "people", "shots", "peak", "last_line", "hashtags")}, ensure_ascii=False) +
-                      "\n\nMeasured sound and its events:\n" + json.dumps([ctx["sound"], ctx["events"]]) + "\n\nJoints that move suddenly, from a program (some are meant):\n" + json.dumps(ctx["jumps"]) +
+                      "\n\nMeasured sound and the contacts it must meet, as [second, strength from 0 to 1]:\n" + json.dumps([ctx["sound"], ctx["events"]]) + "\n\nJoints that move suddenly, from a program (some are meant):\n" + json.dumps(ctx["jumps"]) +
                       "\n\nWarnings from the file checks:\n" + json.dumps(ctx["warnings"]) + "\n\nRaised issues to answer, each by its id:\n" + json.dumps(issues, ensure_ascii=False),
                       C.CRAFT, images=[look / x["file"] for x in every], timeout=2400)
     wj(res / "craft.json", craft)               # before the check below: a fault in it counts even if the review is not complete
@@ -604,6 +633,8 @@ def cmd_accept(a, st, s, tmp):
 
 # ------------------------------------------------------------------ finish: join, measure, make the review pictures
 def tool(args, timeout=1200, **kw):
+    """A program that reads media or scores. It gets no key: they stay out of its environment, and lock_memory() keeps ours shut."""
+    kw.setdefault("env", {x: v for x, v in os.environ.items() if x.upper() in ("PATH", "HOME", "LANG", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "USERPROFILE", "LD_LIBRARY_PATH")})
     r = subprocess.run([str(x) for x in args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **kw)
     return r.returncode, (r.stdout or ""), (r.stderr or "")
 
@@ -629,6 +660,32 @@ def grid(mp4, frames, dest, cols=6, rows=3, width=360):
     return out
 
 
+def surprise(mp4, end, seen, cuts, chance=24, most=12):
+    """Frame numbers: some at random, and the ones that differ most from the frame before (cuts are known, so they do not count)."""
+    w, h = 36, 64
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(mp4), "-vf", f"scale={w}:{h}:flags=area,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+                       capture_output=True, timeout=900, env={x: v for x, v in os.environ.items() if x.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP")})
+    b, n = r.stdout, w * h
+    if r.returncode or len(b) != n * end:
+        raise Problem("the film could not be read frame by frame")
+    # the largest change in any of 16 bands, so a small mark counts as much as a large slow move
+    size = n // 16
+    change = []
+    for i in range(1, end):
+        x, y = b[(i - 1) * n:i * n], b[i * n:(i + 1) * n]
+        if x != y:
+            d = [abs(p - q) for p, q in zip(x, y)]
+            change.append((max(sum(d[j:j + size]) for j in range(0, n, size)), i))
+    got = []
+    for _, i in sorted(change, reverse=True):
+        if len(got) >= 2 * most:
+            break
+        if all(abs(i - c) > 1 for c in cuts) and i not in got:
+            got += [x for x in (i - 1, i) if x not in got]         # both sides: what came, and what went
+    rest = sorted(set(range(end)) - seen - set(got))
+    return got + secrets.SystemRandom().sample(rest, min(chance, len(rest)))
+
+
 @trusted("finish")
 def cmd_finish(a, st, s, tmp):
     if s["step"] == "built":
@@ -646,7 +703,8 @@ def cmd_finish(a, st, s, tmp):
         if bad:
             raise Problem("the film breaks its rules: " + "; ".join(bad))
         final, cover, look = tmp / "final.mp4", tmp / "cover.jpg", tmp / "look"
-        must(["ffmpeg", "-v", "error", "-y", "-i", got / "film.mp4", "-i", got / "mix.wav", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+        must(["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file", "-f", "mov", "-i", got / "film.mp4",
+              "-protocol_whitelist", "file", "-f", "wav", "-i", got / "mix.wav", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
               "-b:a", "256k", "-ar", "48000", "-ac", "2", "-map_metadata", "-1", "-movflags", "+faststart", final], "joining picture and sound")
         for q in (3, 5, 8):
             must(["ffmpeg", "-v", "error", "-y", "-ss", f"{t['cover']:.3f}", "-i", final, "-frames:v", "1", "-q:v", str(q), cover], "the cover")
@@ -672,20 +730,24 @@ def cmd_finish(a, st, s, tmp):
         f = lambda x: max(0, min(end - 1, round(x * C.FPS)))
         cuts = [x["t"] for x in t["shots"]] + [t["duration"]]
         whole = [f(i * .5) for i in range(int(t["duration"] * 2) + 1)] + [f(p + (q_ - p) * w) for p, q_ in zip(cuts, cuts[1:]) for w in (.25, .75)]
+        seen = {*whole, f(t["cover"])}
+        whole = [*whole, f(t["cover"])]
+        # frames nobody could foresee, and those where the picture changes most, so nothing can hide between the fixed ones
+        extra = surprise(final, end, seen, [f(c) for c in cuts])
         close = [n for c in cuts[1:-1] for n in (f(c) - 1, f(c))] + [f(x["t"] + d) for x in t["events"] if x["level"] >= .3 for d in (-.12, 0, .12)]
-        wj(look / "index.json", {"whole": grid(final, whole, look / "whole"), "close": grid(final, close, look / "close")})
+        wj(look / "index.json", {"whole": grid(final, whole, look / "whole"), "close": grid(final, close, look / "close"), "extra": grid(final, extra, look / "extra")})
         rep = C.json_file(got / "report.json")
+        known = set(re.findall(r"[a-z][a-z0-9_]{1,30}", " ".join(p.read_text(encoding="utf-8", errors="replace") for p in (k / "music").rglob("*") if p.suffix in (".py", ".md"))))
         film = final.read_bytes()
         st.put(ver(s, "final.mp4"), film)
         st.put(ver(s, "cover.jpg"), cover.read_bytes())
         st.put(ver(s, "look.tar"), box.pack(look))
         st.put_json(ver(s, "gates.json"), g)
         st.put_json(ver(s, "technical.json"), {
-            "sha256": sha(film), "duration": t["duration"], "jumps": read("jumps.txt").splitlines()[:30], "events": t["events"],
+            "sha256": sha(film), "duration": t["duration"], "jumps": C.jumps(read("jumps.txt")), "events": [[x["t"], x["level"]] for x in t["events"]],
             "warnings": [str(x) for x in g["warnings"]][:20],
-            "sound": {**{x: g.get(x) for x in ("lufs_hook_3s", "lufs_whole", "sound_start")}, "turn": t["turn"],
-                      "gates": {n: v.get("value") for n, v in (rep.get("gates") or {}).items() if isinstance(v, dict)}, "players": list((rep.get("instruments") or {}))[:20]}})
-        st.put(ver(s, "catalogue.json"), json.dumps(C.catalogue(C.json_file(got / "catalogue.json", 8 << 20), s["id"])).encode())
+            "sound": {**{x: g.get(x) for x in ("lufs_hook_3s", "lufs_whole", "sound_start")}, "turn": t["turn"], **C.sound_report(rep, known)}})
+        st.put_json(ver(s, "tune.json"), C.tune(C.json_file(got / "catalogue.json", 8 << 20), s["id"]))
         s["step"] = "filmed"
         log(s, f"version {s['v']} finished")
         save(st, s)
@@ -756,7 +818,8 @@ def cmd_decide(a, st, s, tmp):
     low = [f"{n} scored {craft['scores'][n]}: {craft['evidence'][n]}" for n in C.CRAFT_AREAS if craft["scores"][n] < CRAFT_PASS]
     best = s.get("best")                        # an earlier version with nothing wrong but a low score
     if faults:
-        if best:
+        # only when the new pictures or sound came out broken; a no about the story or its safety counts for both versions
+        if best and C.only_broken(panel, craft):
             use_best(st, s)
             return 0
         back_to_build(st, s, faults + [f"said by the panel: {x}" for x in panel["trust_issues"]] + low + wishes)
@@ -786,7 +849,8 @@ def approve(st, s, k, panel, points, low, tmp):
         s["approved"]["craft_override"] = (k / "override_words.txt").read_text(encoding="utf-8").strip()
         learn(st, k, [f"{x[:380]} ({s['id']})" for x in low[:3]])
     s["step"] = "ready"
-    st.put("catalogue.json", need(st, ver(s, "catalogue.json")))        # from now on no other film may have this tune
+    rows = st.json("catalogue.json") or rj(k / "music/catalogue.json")
+    st.put_json("catalogue.json", [r for r in rows if r["id"] != s["id"]] + [need_json(st, ver(s, "tune.json"))])       # from now on no other film may have this tune
     log(s, f"approved, craft {points}, {row['result']} {row.get('vscore')}")
     save(st, s)
 
@@ -846,11 +910,11 @@ def cmd_queue(a, st, s, tmp):
     wj(tmp / "meta.json", C.meta(need_json(st, wk(s, "story.json"))))
     # --replace: a try that broke half way is finished, and a film that was posted is still refused
     must([sys.executable, *json.loads(os.environ.get("PP_ENQUEUE", json.dumps([str(REPO / "enqueue.py")]))), "add", tmp / "final.mp4", tmp / "meta.json",
-          "--cover", tmp / "cover.jpg", "--replace"], "the queue", cwd=str(REPO))
+          "--cover", tmp / "cover.jpg", "--replace"], "the queue", cwd=str(REPO), env=dict(os.environ))       # our own program, and it needs the keys
     s["step"] = "queued"
     log(s, "in the queue")
     save(st, s)
-    forget(st, s)
+    close(st, s)
     x = s["approved"]
     notice(f"{s['id']} \"{s['title']}\" waits in the queue. Craft {x['craft']}, audience {x['virality']} ({x['result']}). {s['ai_minutes']} model minutes in {s['ai_calls']} calls.")
 
@@ -881,7 +945,8 @@ def cmd_fail(a):
     job, stage = broke[0], NEXT[s["step"]]
     err = st.json(wk(s, "last_error.json")) or {}
     err = err if err.get("run") == os.environ.get("GITHUB_RUN_ID", "") else {}
-    result, why = err.get("result", "failed"), err.get("reason", "the job stopped (time limit or crash)")
+    result, why = err.get("result", "failed"), err.get("reason", f"the {job} job stopped (time limit or crash)")
+    nos = []
     with tempfile.TemporaryDirectory() as tmp:
         if job in STAGE_CALLS and not err:
             try:
@@ -891,10 +956,23 @@ def cmd_fail(a):
                 settle(s, status, job)
                 if job == "build":
                     keep_wip(st, s, Path(tmp) / "got")
-                nos = unfinished_nos(Path(tmp) / "got") if job == "judge" else []
-                if nos:
-                    result, why = "blocked", "its judging never ended, but a judge had already found: " + "; ".join(nos)
             except (box.BadBox, C.Bad):
+                pass
+        if stage == "judge" and job in ("judge", "decide"):
+            try:
+                took(a, "judge", Path(tmp) / "said", ("panel.json", "craft.json"))
+                nos = unfinished_nos(Path(tmp) / "said")
+            except (box.BadBox, C.Bad):
+                pass
+            if nos:
+                result, why = "blocked", "its judging never ended, but a judge had already found: " + "; ".join(nos)
+        if job == "render" and not err:
+            try:
+                took(a, "render", Path(tmp) / "log", ("log.txt",))
+                text = (Path(tmp) / "log/log.txt").read_bytes()[-200_000:]
+                st.put(ver(s, "log.txt"), text)
+                why = "the render stopped: " + " ".join(text.decode("utf-8", "replace").split())[-800:]
+            except (box.BadBox, C.Bad, OSError):
                 pass
     if result == "failed" and job in ("write", "plan", "build", "accept", "render", "finish"):
         s["problem"] = why[:1200]
@@ -915,7 +993,7 @@ def cmd_fail(a):
     told = ""
     if result == "blocked" or n >= ATTEMPTS:
         # a film with only a low score may still go out when its fix round comes to nothing, unless a judge has said no since
-        if s.get("best") and stage in ("build", "render"):
+        if s.get("best") and (stage in ("build", "render") or stage == "judge" and not nos):
             use_best(st, s)
         elif stage == "queue":                  # an approved film is never thrown away
             s["step"] = "held"
@@ -923,11 +1001,11 @@ def cmd_fail(a):
         else:
             s["step"] = "skipped"
             told = f"{s['id']} \"{s.get('title', 'no title yet')}\" was skipped at {stage}. {why[:500]}"
-    elif stage == "render" and job == "finish" and "breaks its rules" in why and can_mend(s):
+    elif stage == "render" and job == "finish" and re.search("breaks its rules|file does not pass", why) and can_mend(s):
         back_to_build(st, s, [why])             # a new render of the same scene would break the same rule
     save(st, s)
     if s["step"] == "skipped":
-        forget(st, s)
+        close(st, s)
     if told:
         notice(told)
     return 0
@@ -958,7 +1036,16 @@ def cmd_alert(a):
     return 0
 
 
+def lock_memory():
+    """No other program of this user may read our memory or environment, where the keys are (Linux)."""
+    if sys.platform == "linux":
+        import ctypes
+        if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0):      # PR_SET_DUMPABLE
+            raise SystemExit("this program could not be closed to others")
+
+
 def main(argv=None):
+    lock_memory()
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=[n[4:] for n in globals() if n.startswith("cmd_")])
     p.add_argument("--num", default=os.environ.get("PP_NUM") or "0")

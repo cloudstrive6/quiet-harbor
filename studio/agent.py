@@ -204,6 +204,8 @@ def _outcome(lines, rc, problem, init):
     if code == 75:
         return "quota", None
     res = subscription.final_result(lines)
+    if code != 0 and res.get("subtype") == "error_max_turns":
+        return "error", "used all its turns"
     if code != 0:
         return "error", str(res.get("result") or res.get("errors") or "no result")[:300]
     if not init:

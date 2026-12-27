@@ -3,11 +3,12 @@ import json
 import re
 
 # Only explicit usage-limit wording counts: "You've hit your ... limit", "usage limit reached", "weekly/session/5-hour limit
-# reached", "limit <dot> resets ...". A plain `rate_limit`, "hit your rate limit", an HTTP 429, "context limit reached" or a
+# reached", "limit <dot> resets ...", "out of extra usage". A plain `rate_limit`, "hit your rate limit", an HTTP 429, "context limit reached" or a
 # timeout does not.
 LIMIT = re.compile(r"hit your (?!(?:[\w -]*\b)?rate )(?:[\w -]{0,35})limit\b|usage limit (?:hit|reached|exceeded)|"
                    r"(?:weekly|session|subscription|\d+-hour) limit (?:reached|hit|exceeded)|"
-                   r"limit [\u00b7\u2022\u2219] resets", re.I)
+                   r"limit [\u00b7\u2022\u2219] resets|reached your (?:weekly|session|usage|subscription|\d+-hour) limit\b|"
+                   r"out of (?:extra usage|usage credits)\b", re.I)
 
 
 def final_result(lines):

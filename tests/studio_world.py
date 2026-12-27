@@ -59,7 +59,7 @@ def small_kit(dest):
     w("draw/film.mjs", "// draws")
     w("draw/src/kit.js", "// kit")
     w("draw/videos/first/scene.js", SCENE)
-    w("music/compose.py", "# plays")
+    w("music/compose.py", "# plays: loud harp")
     w("music/catalogue.json", [{"id": "old"}])
     for n in ("write", "critic", "scene", "score", "panel", "craft"):
         w(f"prompts/{n}.md", f"Role: {n} {{id}}")

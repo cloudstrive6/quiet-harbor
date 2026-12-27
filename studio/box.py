@@ -32,7 +32,7 @@ MAGIC = b"PPBOX2\n"
 CHUNK = 16 << 20
 HEAD = len(MAGIC) + 16 + 8       # magic, salt, nonce base
 KEY_LEN = 32                     # characters STATE_KEY must have at least
-FILE_MAX, TOTAL_MAX, COUNT_MAX = 64 << 20, 3 << 30, 6000     # what a job may give back
+FILE_MAX, TOTAL_MAX, COUNT_MAX = 256 << 20, 3 << 30, 6000     # what a job may give back
 
 
 class BadBox(Exception):
@@ -43,6 +43,14 @@ def state_key() -> str:
     k = os.environ.get("STATE_KEY", "").strip()
     if len(k) < KEY_LEN:
         raise BadBox(f"STATE_KEY is missing or shorter than {KEY_LEN} characters")
+    return k
+
+
+def box_key() -> str:
+    """For the bundles between the jobs of one run, and nothing else. The poster's record and the store have a key of their own."""
+    k = os.environ.get("BOX_KEY", "")
+    if len(k) < 32:
+        raise BadBox("BOX_KEY is missing or too short")
     return k
 
 
@@ -142,15 +150,15 @@ def run_label(stage: str) -> str:
 
 def send(root, out, stage: str):
     """Trusted job: hand a folder to the next job."""
-    move_in(out, "in.box", seal(pack(root), state_key(), "in|" + run_label(stage)))
+    move_in(out, "in.box", seal(pack(root), box_key(), "in|" + run_label(stage)))
 
 
 def receive(box, dest, stage: str, keyfile, out, part=""):
     """First step of an AI or render job: unpack the bundle, make the one-time key for the results."""
-    names = unpack(unseal((Path(box) / "in.box").read_bytes(), state_key(), "in|" + run_label(stage)), dest)
+    names = unpack(unseal((Path(box) / "in.box").read_bytes(), box_key(), "in|" + run_label(stage)), dest)
     os.chmod(dest, 0o700)               # shut until the sandbox is lent the folder
     key = secrets.token_bytes(32)
-    move_in(out, "key.box", seal(key, state_key(), "key|" + run_label(stage + part)))
+    move_in(out, "key.box", seal(key, box_key(), "key|" + run_label(stage + part)))
     kf = Path(keyfile)
     kf.parent.mkdir(parents=True, exist_ok=True)
     kf.write_bytes(key)
@@ -169,17 +177,29 @@ def move_in(out, name, blob: bytes):
 
 
 def _read(p: Path) -> bytes | None:
-    """A plain file's bytes; None for a link, a device, a pipe, a file with a second name, or one that is too large."""
+    """A plain file's bytes; None for a link, a device, a pipe or a file with a second name. Too large is an error, never a silence."""
     try:
         fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > FILE_MAX:
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             return None
         b = f.read(FILE_MAX + 1)
-    return b if len(b) <= FILE_MAX else None
+    if len(b) > FILE_MAX:
+        raise BadBox("a file is too large to give back")
+    return b
+
+
+def plain(root, p) -> bytes | None:
+    """A file that untrusted code wrote somewhere under root; None if any part of the way is a link, or it is no plain file."""
+    root, p = Path(root), Path(p)
+    try:
+        ok = p.parent.resolve(strict=True) == root.resolve() / p.parent.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    return _read(p) if ok else None
 
 
 def collect(work, take) -> bytes:
@@ -252,7 +272,7 @@ def take_back(box, dest, stage: str, **limits) -> list[str]:
     b = Path(box)
     if not (b / "key.box").is_file() or not (b / "out.box").is_file():
         raise BadBox("the job gave nothing back")
-    key = unseal((b / "key.box").read_bytes(), state_key(), "key|" + run_label(stage))
+    key = unseal((b / "key.box").read_bytes(), box_key(), "key|" + run_label(stage))
     return unpack(unseal((b / "out.box").read_bytes(), key, "out|" + run_label(stage)), dest, **limits)
 
 

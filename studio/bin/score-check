@@ -4,4 +4,4 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd); w=${1:-$PWD}; id=$(cat "$w/id"); cd "$w/music" || exit 2
 "${PP_CHECK_PY:-/usr/bin/python3}" -I "$here/checks.py" score "$w/draw/videos/film/timing.json" "videos/$id.json" "$id" || exit 1
 rm -rf "out/$id"
-timeout 1200 "$PP_PY" compose.py render "videos/$id.json" --out out --no-catalogue || { echo "FAIL the music"; exit 1; }
+timeout 540 "$PP_PY" compose.py render "videos/$id.json" --out out --no-catalogue || { echo "FAIL the music"; exit 1; }

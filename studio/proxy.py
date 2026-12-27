@@ -24,6 +24,9 @@ PATHS = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens")}
 QUERY = re.compile(r"(beta=true)?")
 CAP = 1500                      # requests per job; a scene takes at most 600 turns
 BODY = 40 << 20
+MODELS = re.compile(r"claude-(opus|haiku)-[0-9][0-9a-z.-]{0,30}")      # the builder's model and the small one Claude Code uses for its own chores
+MAX_TOKENS = 128_000
+PAID = re.compile(r"fast-mode|context-1m|web-search|web-fetch|code-execution|mcp-client|computer-use|files-api|skills")
 DUMMY = "sandbox-placeholder"   # what the sandbox holds instead of a login
 SEND = re.compile(r"(content-type|accept|user-agent|x-app|anthropic-[a-z-]+|x-stainless-[a-z-]+|x-claude-code-[a-z-]+)")
 HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate", "set-cookie", "content-length"}
@@ -42,8 +45,12 @@ def looked_at(body: bytes):
 
 
 def _refused(d):
-    if not isinstance(d, dict) or not str(d.get("model", "")).startswith("claude-"):
-        return "no Claude model"
+    if not isinstance(d, dict) or not MODELS.fullmatch(str(d.get("model", ""))):
+        return "this model is not the one for the job"
+    if d.get("speed") not in (None, "standard") or d.get("service_tier") not in (None, "auto", "standard_only"):
+        return "a paid option"
+    if not isinstance(d.get("max_tokens", 1), int) or d.get("max_tokens", 1) > MAX_TOKENS:
+        return "too long an answer"
     if d.get("mcp_servers") or d.get("container"):
         return "server-side tools"
     tools = d.get("tools") or []
@@ -111,7 +118,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if over:
             return self.deny(403, "the request cap of this job is reached")
         head = {k: v for k, v in self.headers.items() if SEND.fullmatch(k.lower())}
-        betas = [x.strip() for x in head.pop("anthropic-beta", self.headers.get("anthropic-beta", "")).split(",") if x.strip()]
+        betas = [x.strip() for x in head.pop("anthropic-beta", self.headers.get("anthropic-beta", "")).split(",") if x.strip() and not PAID.search(x)]
         head = {k: v for k, v in head.items() if k.lower() != "anthropic-beta"}
         if "oauth-2025-04-20" not in betas:
             betas.append("oauth-2025-04-20")

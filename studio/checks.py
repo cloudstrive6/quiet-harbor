@@ -276,13 +276,25 @@ def score(s, t, iid):
     return s
 
 
-def catalogue(rows, iid):
-    """The list of tunes already used, as the composer's program wrote it, with this film's tune in it."""
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 20_000 or any(not isinstance(r, dict) or not isinstance(r.get("id"), str) for r in rows):
-        raise Bad("the catalogue has the wrong shape")
-    if [r["id"] for r in rows].count(iid) != 1:
-        raise Bad("the catalogue does not hold this film's tune once")
-    return rows
+def tune(rows, iid):
+    """This film's own row of the list of tunes, as the composer's program wrote it. The older rows are never taken from a render."""
+    mine = [r for r in rows if isinstance(r, dict) and r.get("id") == iid] if isinstance(rows, list) else []
+    if len(mine) != 1 or len(json.dumps(mine[0])) > 100_000:
+        raise Bad("the render gave no row for this film's tune")
+    return mine[0]
+
+
+def jumps(text):
+    """Joints that move suddenly, in our own words: the render's free text never reaches a judge."""
+    return [f"a joint moves {m[2]} px in one frame at {m[1]} s" for m in re.finditer(r"(?m)^\S[^\n]{0,80}? (\d{1,2}\.\d{1,3}) [\w ]{1,24} jumps (\d{1,4}) px$", text)][:30]
+
+
+def sound_report(rep, known):
+    """Numbers of the music gates and the players' names. Only words that the engine itself uses get through."""
+    part = lambda k: rep.get(k) if isinstance(rep, dict) and isinstance(rep.get(k), dict) else {}
+    ok = lambda v: isinstance(v, bool) or _num(v, -1e6, 1e6)
+    return {"gates": {n: v["value"] for n, v in part("gates").items() if n in known and isinstance(v, dict) and ok(v.get("value"))},
+            "players": [n for n in part("instruments") if n in known][:20]}
 
 
 # ------------------------------------------------------------------ the verdict
@@ -291,6 +303,12 @@ def verdict_faults(panel, craft):
     e = [f"{who} says no to: {g}" for who, v in (("the audience panel", panel), ("the craft reviewer", craft))
          for g in GATES if (v.get("gates") or {}).get(g) is not True]
     return e + [f"[{x['kind']}, {x['where']}, at {x['at']}] {x['problem']} Change: {x['change']}" for x in craft["must_fix"] if x["kind"] in BLOCKING]
+
+
+def only_broken(panel, craft):
+    """Every gate is a yes from both, and all that blocks is pictures or sound that came out broken."""
+    return all((v.get("gates") or {}).get(g) is True for v in (panel, craft) for g in GATES) and \
+        all(x["kind"] == "broken" and x["where"] != "copy" for x in craft["must_fix"] if x["kind"] in BLOCKING)
 
 
 def craft_answers(craft, issues):

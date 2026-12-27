@@ -20,7 +20,7 @@ RULES = {
     "github token": r"\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}",
     "telegram token": r"\b\d{8,10}:[\w-]{35}\b",
     "key block": r"-----BEGIN [A-Z ]*PRIVATE KEY",
-    "email": r"[\w.+-]+@(?!example\.invalid\b)[\w-]+(\.[\w-]+)+",
+    "email": r"(?<![\w.+-])(?!noreply@anthropic\.com(?![\w.-]))[\w.+-]+@(?!example\.invalid\b)[\w-]+(\.[\w-]+)+",
     "local path": r"\b[A-Za-z]:[\\/]{1,2}[A-Za-z][\w .-]*[\\/]|/(?:home|Users)/\w+",
     "long id": r"(?<![\w.=/-])\d{13,}(?![\w])",
 }
