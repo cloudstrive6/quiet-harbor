@@ -170,7 +170,8 @@ class Studio(unittest.TestCase):
     # ------------------------------------------------------------ the whole way
     def test_from_idea_to_queue(self):
         res = self.run_once()
-        self.assertEqual(set(res.values()), {"success"}, (res, self.state()["log"]))
+        self.assertEqual({j for j, r in res.items() if r == "skipped"}, {"sing", "voice"})       # a film without a song needs neither
+        self.assertEqual({r for j, r in res.items() if j not in ("sing", "voice")}, {"success"}, (res, self.state()["log"]))
         s = self.state()
         self.assertEqual((s["step"], s["ai_calls"], s["approved"]["result"]), ("queued", 6, "PASS"))
         self.assertGreaterEqual(s["ai_worth"], 6.0)
