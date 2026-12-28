@@ -69,8 +69,9 @@ def _pick(*v):
 
 
 # The two singers the owner approved, with the keys and tempos near the ones they were approved in. Another singer is not ours to add.
-SINGERS = {"low_male": {"keys": ("E Minor", "F Minor", "F# Minor", "G Minor"), "bpm": (78, 88)},
-           "duet": {"keys": ("C Major", "D Major", "E Major", "F Major"), "bpm": (86, 96)}}
+# Slow, and 6 or 7 lines: at 86 to 95 bpm or with 5 lines, most takes had too few clear words (trials of 2026-12-28)
+SINGERS = {"low_male": {"keys": ("E Minor", "F Minor", "F# Minor", "G Minor"), "bpm": (78, 82)},
+           "duet": {"keys": ("C Major", "D Major", "E Major", "F Major"), "bpm": (86, 90)}}
 SONG = _obj(voice=_pick("none", *SINGERS), why=_s(5, 400), key=_pick("none", *sorted({k for x in SINGERS.values() for k in x["keys"]})), bpm=_n(0, 120),
             lines=_arr(_obj(part=_pick("verse", "chorus"), words=_s(5, 48)), 0, 7))
 NO_SONG = {"voice": "none", "why": "instrumental", "key": "none", "bpm": 0, "lines": []}
@@ -160,8 +161,8 @@ def song_errors(p, cfg, slot):
     if g["key"] not in own["keys"] or not own["bpm"][0] <= g["bpm"] <= own["bpm"][1]:
         e.append(f"song: {slot} sings in {', '.join(own['keys'])}, at {own['bpm'][0]} to {own['bpm'][1]} bpm")
     parts = [x["part"] for x in L]
-    if not 5 <= len(L) <= 7 or parts != sorted(parts, reverse=True) or set(parts) != {"verse", "chorus"}:
-        e.append("song: 5 to 7 lines, first the verse, then the chorus")
+    if not 6 <= len(L) <= 7 or parts != sorted(parts, reverse=True) or set(parts) != {"verse", "chorus"}:
+        e.append("song: 6 or 7 lines, first the verse, then the chorus")
     if len({" ".join(words(x["words"])) for x in L}) < 4:
         e.append("song: at least 4 different lines")
     for x in L:

@@ -39,6 +39,11 @@ class Words(unittest.TestCase):
         for v in C.SINGERS:
             self.assertEqual(C.story_errors(sung_story(v), CFG, [], v), [])
 
+    def test_the_tempo_of_each_singer(self):
+        for v, good, bad in (("low_male", (78, 82), (77, 83, 88)), ("duet", (86, 90), (85, 91, 94))):
+            self.assertEqual([self.errors(sung_story(v, bpm=b), v) for b in good], [[], []])
+            self.assertTrue(all("sings in" in self.errors(sung_story(v, bpm=b), v)[0] for b in bad))
+
     def test_only_the_singer_whose_turn_it_is(self):
         self.assertIn("no singer for this film", self.errors(sung_story(), "none")[0])
         self.assertIn("the singer for this film is duet", self.errors(sung_story(), "duet")[0])
@@ -54,8 +59,8 @@ class Words(unittest.TestCase):
             f(x)
             return x
         bad = {
-            "sings in": [{"key": "C Major"}, {"bpm": 120}, {"bpm": 60}, {"key": "none"}],
-            "5 to 7 lines": [{"lines": lines(lambda x: x.pop() and x.pop() and x.pop())}, {"lines": lines(lambda x: x.reverse())},
+            "sings in": [{"key": "C Major"}, {"bpm": 120}, {"bpm": 60}, {"bpm": 88}, {"key": "none"}],
+            "6 or 7 lines": [{"lines": lines(lambda x: x.pop())}, {"lines": lines(lambda x: x.pop() and x.pop() and x.pop())}, {"lines": lines(lambda x: x.reverse())},
                              {"lines": [{**y, "part": "verse"} for y in W.song()["lines"]]}],
             "4 different": [{"lines": [{**y, "words": "I kept it in a drawer"} for y in W.song()["lines"]]}],
             "only letters": [{"lines": lines(lambda x: x[0].update(words="I kept it \u2014 in a drawer"))}, {"lines": lines(lambda x: x[0].update(words="[verse] in a drawer"))}],

@@ -1,7 +1,7 @@
 {
  "enabled": true,
  "not_before": "2026-12-27T19:10:00+00:00",
- "kit": "1a88a9802ce8c01c75370ad9595a9b0fa921b65d3a13f53a992fc4827f0564e0",
+ "kit": "437911d120c1208068a988ae92cb3f25860004c45be359737efb4e5b0ae96a6b",
  "new_per_day": 8,
  "waiting_max": 21,
  "day_minutes": 900
