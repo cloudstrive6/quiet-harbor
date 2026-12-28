@@ -4,47 +4,46 @@ on:
     branches: [bench]
 permissions: {}
 jobs:
-  speed:
+  song:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    permissions: { contents: write }   # drafts are only listed to a token that may write
+    timeout-minutes: 120
+    permissions: { contents: read }
     strategy:
       fail-fast: false
-      matrix: { part: [draw, music] }
+      matrix: { voice: [a, b] }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: { python-version: "3.11" }
+        with: { python-version: "3.12" }
+      - run: free -g; df -h / /mnt; lscpu | grep 'Model name'
       - name: Tools
-        run: bash studio/setup.sh base media ${{ matrix.part == 'draw' && 'browser' || '' }}
-      - name: Music packages
-        if: matrix.part == 'music'
-        run: python -m pip install -q numpy==1.26.4 scipy==1.17.1 soundfile==0.14.0 pyloudnorm==0.2.0 mido==1.3.3
+        run: bash studio/setup.sh base
+      - name: Song tools
+        run: time bash studio/song/setup.sh sing
+      - run: df -h /; free -g
       - name: Walls
         run: bash studio/sandbox.sh setup
-      - name: Open the kit
+      - name: Open the work
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -m 0700 /box/w
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]|select(.tag_name=="kit-bench")|.assets[]|select(.name=="kit.box")|.id')
-          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/kit.box"
-          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;print(len(box.unpack(box.unseal(open(sys.argv[1],'rb').read(),box.state_key(),'kit'),sys.argv[2])),'files')" "$RUNNER_TEMP/kit.box" /box/w
-          cp "studio/bench_${{ matrix.part }}.sh" /box/w/bench.sh
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.unpack(box.unseal(open('studio/song/bench.box','rb').read(),box.state_key(),'bench'),'/box/w')"
+          cp studio/song/singer.py /box/w/
           bash studio/sandbox.sh lend /box/w
-      - name: Measure
-        run: bash studio/sandbox.sh run /box/w bash /box/w/bench.sh
+      - name: Sing
+        run: for s in plan sing decode hear; do bash studio/sandbox.sh run /box/w /opt/song/venv/bin/python -I singer.py $s ${{ matrix.voice }}/job.json ${{ matrix.voice }} 2>&1 | grep -E '^\{"did"|Error|error|not |^no ' | tail -30; done
       - name: Close
         if: always()
-        run: bash studio/sandbox.sh done /box/w
+        run: bash studio/sandbox.sh done /box/w; ls /box/w/${{ matrix.voice }}
       - name: Seal
         if: always()
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
-          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.collect('/box/w',['r=.']),box.state_key(),'bench'))"
+          rm -rf /box/w/${{ matrix.voice }}/raw
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.pack('/box/w/${{ matrix.voice }}'),box.state_key(),'bench'))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
-        with: { name: "bench-${{ matrix.part }}", path: out, retention-days: 1, compression-level: 0 }
+        with: { name: "song-${{ matrix.voice }}", path: out, retention-days: 1, compression-level: 0 }
