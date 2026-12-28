@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 import re
 import sys
 import wave
@@ -31,7 +30,7 @@ class Bad(Exception):
 
 
 def _num(v, lo, hi):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi        # false for nan; no isfinite(), it breaks on a number with 400 digits
 
 
 def json_file(path, limit=2 << 20):

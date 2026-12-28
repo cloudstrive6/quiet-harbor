@@ -229,7 +229,7 @@ def drop_song(st, s, why):
     if s["step"] in ("written", "built"):
         if s["step"] == "built":
             s.update(step="written", v=s["v"] + 1, scene_done=True)
-        s["problem"] = "score: this film has no singer any more. Write an instrumental score."
+        s["problem"] = "score: this film has no singer any more. Write an instrumental score." + (f" Refused before that: {s['problem'][:600]}" if s.get("problem") else "")
     save(st, s)
 
 
@@ -298,7 +298,8 @@ def give(st, s, stage, out, tmp):
     b.mkdir()
     if stage == "write":
         topics = rj(k / "topics.json")
-        s["slot"] = slot(st, s)
+        # a second try at the story goes without a song: it may have been the song that nobody could pass
+        s["slot"] = slot(st, s) if (k / "song/voices.json").exists() and not s["attempts"].get(f"write@{s['v']}") else "none"
         wj(b / "budget.json", charge(st, s, stage))
         wj(b / "ctx.json", {"past": history(st, k), "lessons": lessons(st, k)[-20:], "problem": s.get("problem") or "", "slot": s["slot"],
                             "topic": topics[(s["num"] - 1) % len(topics)]})
@@ -538,7 +539,13 @@ def cmd_write(a, work, res):
     for n in range(WRITE_ROUNDS):
         story = agent.run("write", base + (f"\n\n## Fix this draft\nProblems:\n{note}\n\nDraft:\n{json.dumps(story, ensure_ascii=False)}" if note else ""),
                           C.STORY, timeout=1500)
+        for x in story["song"]["lines"]:
+            x["words"] = x["words"].replace("\u2019", "'").strip()
         errs = C.story_errors(story, cfg, ctx["past"], ctx["slot"])
+        if errs and n == WRITE_ROUNDS - 1:      # a good story is never lost for its song
+            plain = {**story, "song": C.NO_SONG}
+            if not C.story_errors(plain, cfg, ctx["past"], ctx["slot"]):
+                story, errs = plain, []
         if errs:
             note = bullets(errs)
             continue
@@ -894,6 +901,8 @@ def back_to_build(st, s, notes):
     s.update(step="written", v=s["v"] + 1, fix_rounds=s["fix_rounds"] + 1, notes=[x[:900] for x in notes][:20], problem=None, scene_done=None)
     log(s, "sent back to the builder")
     save(st, s)
+    if s.get("song") == "ready" and not s.get("best") and budget_left(s, "build")[0] < STAGE_CALLS["build"] + 2:
+        drop_song(st, s, "too few AI calls are left to write another score if the singer were refused")
 
 
 def craft_score(craft):
@@ -1142,7 +1151,7 @@ def cmd_fail(a):
     # the song goes before the film does: when the sound broke, or at the last try
     if s.get("song") in ("wanted", "ready") and s["step"] in ("written", "built") and stage in ("build", "render") and result == "failed" and affords(s, "build") and \
             (n >= ATTEMPTS or s["song"] == "ready" and re.search(r"score-check does not pass|score\.json|the singer|the listeners", why)):
-        s["attempts"][k] = n - 1 if n >= ATTEMPTS else n        # one more try, without it
+        s["attempts"][k] = n - 1                # a try that the song used up is not the film's; this happens once in a film's life
         drop_song(st, s, why)
         return 0
     if result == "blocked" or n >= ATTEMPTS:

@@ -5,6 +5,7 @@ import copy
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "studio"), str(ROOT / "studio/song"), str(ROOT / "tests"), str(ROOT)]
+import box  # noqa: E402
 import checks as C  # noqa: E402
 import pipe  # noqa: E402
 import singer  # noqa: E402
@@ -97,7 +99,8 @@ class Take(unittest.TestCase):
                   lambda v: v["lines"][0].update({"from": v["lines"][0]["start"] - 1}), lambda v: v["lines"][0].update(to=v["lines"][0]["end"] + 2),
                   lambda v: v["lines"][0].update(end=v["lines"][0]["start"] + .1), lambda v: v.pop("steps"), lambda v: v.update(gaps=[1]), lambda v: v.update(steps=["x"] * 20),
                   lambda v: v.update(lines="none"), lambda v: v["lines"][0].pop("notes"), lambda v: v["lines"][0].update(notes=[[0, "G3", 1]]),
-                  lambda v: v["lines"][0].update(notes=[[0, 55, 1]] * 41), lambda v: v["lines"][0].update(notes=[[0, 255, 1]])):
+                  lambda v: v["lines"][0].update(notes=[[0, 55, 1]] * 41), lambda v: v["lines"][0].update(notes=[[0, 255, 1]]),
+                  lambda v: v.update(bpm=10 ** 400)):
             bad(f)
         bad(lambda v: None, seconds=10)             # lines outside the sound
         bad(lambda v: None, seconds=70)
@@ -294,6 +297,36 @@ class Way(T.Studio):
         self.control["default"]["score"], self.spoil = {"files": {"music/videos/n0001.json": W.score("n0001")}}, {}
         self.run_once()
         self.assertEqual((self.state()["step"], self.state()["song"]), ("queued", "dropped"), self.state()["log"])
+
+    def test_a_good_story_is_never_lost_for_its_song(self):
+        self.control["default"]["write"] = sung_story(bpm=119)      # the writer never gets it right
+        self.control["default"]["score"], self.spoil = {"files": {"music/videos/n0001.json": W.score("n0001")}}, {}
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.state().get("song"), len(self.prompts("write"))), ("queued", None, pipe.WRITE_ROUNDS), self.state()["log"])
+
+    def test_the_second_try_at_a_story_has_no_song(self):
+        self.control["default"]["critic"] = {**self.control["default"]["critic"], "safe": False}
+        self.run_once()
+        self.assertIn("A singer is free", self.prompts("write")[0])
+        before = len(self.prompts("write"))
+        self.run_once()
+        self.assertIn("No singer for this film", self.prompts("write")[before])
+
+    def test_a_kit_without_singers(self):
+        shutil.rmtree(self.t / "kit/song")
+        data = box.pack(self.t / "kit")
+        self.st.put("kit/" + pipe.sha(data), data)
+        self.settings["kit"] = pipe.sha(data)
+        self.control["default"]["write"] = W.STORY
+        self.control["default"]["score"], self.spoil = {"files": {"music/videos/n0001.json": W.score("n0001")}}, {}
+        self.run_once()
+        self.assertIn("No singer for this film", self.prompts("write")[0])
+        self.assertEqual(self.state()["step"], "queued", self.state()["log"])
+
+    def test_a_song_does_not_use_up_a_try_of_the_film(self):
+        self.stop_render = "the singer cannot be understood"
+        self.run_once()
+        self.assertEqual([v for x, v in self.state()["attempts"].items() if x.startswith("render")], [0])
 
     def test_films_from_before_there_were_songs(self):
         story = {x: v for x, v in W.STORY.items() if x != "song"}
