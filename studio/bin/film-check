@@ -1,0 +1,9 @@
+#!/bin/bash
+# The film rules, as the program will test them again. Run from the work folder.  film-check
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd); w=${1:-$PWD}; cd "$w/draw" || exit 2
+if node film.mjs film check 30 > "$w/findings.txt" 2> "$w/film-check.err" && node words.mjs film > "$w/words.json" 2>> "$w/film-check.err"; then :; else
+  echo "FAIL the scene does not run:"; tail -c 1500 "$w/film-check.err"; exit 1; fi
+cat "$w/findings.txt"
+node pops.mjs film | sed 's/^/look at: /' | head -40
+"${PP_CHECK_PY:-/usr/bin/python3}" -I "$here/checks.py" film "$w/story.json" "$w/draw/videos/film" "$w/findings.txt" "$w/words.json"

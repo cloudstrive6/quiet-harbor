@@ -6,24 +6,31 @@ permissions: {}
 jobs:
   song:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     permissions: { contents: write }   # GitHub lists drafts only to a token that may write
     strategy:
       fail-fast: false
-      matrix: { voice: [a, b, c, d] }
+      matrix: { part: [c, mix] }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: { python-version: "3.12" }
-      - run: free -g; df -h / /mnt; lscpu | grep 'Model name'
-      - name: Tools
-        run: bash studio/setup.sh base
-      - name: Song tools
-        run: time bash studio/song/setup.sh sing
-      - run: df -h /; free -g
+        with: { python-version: "${{ matrix.part == 'mix' && '3.11' || '3.12' }}" }
+      - name: Tools of the render job
+        if: matrix.part == 'mix'
+        run: |
+          python -m pip install -q --disable-pip-version-check --require-hashes --only-binary=:all: -r studio/requirements.txt
+          bash studio/setup.sh base media
+      - name: Tools of the singing job
+        if: matrix.part != 'mix'
+        run: |
+          bash studio/setup.sh base
+          bash studio/song/setup.sh sing
       - name: Walls
         run: bash studio/sandbox.sh setup
+      - name: Listeners, after the walls as in the render job
+        if: matrix.part == 'mix'
+        run: time bash studio/song/setup.sh ears
       - name: Open the work
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
@@ -32,20 +39,25 @@ jobs:
           mkdir -m 0700 /box/w
           gh release download kit-bench --repo "$GITHUB_REPOSITORY" --pattern song-bench.box --dir "$RUNNER_TEMP"
           /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.unpack(box.unseal(open('$RUNNER_TEMP/song-bench.box','rb').read(),box.state_key(),'bench'),'/box/w')"
-          ls /box/w
-          bash studio/sandbox.sh lend /box/w
-      - name: Sing
-        run: bash studio/sandbox.sh run /box/w env SONG_ALL=1 bash /opt/song/make.sh /box/w/${{ matrix.voice }} 2>&1 | grep -E '^\{|Error|broke|the ' | grep -v INFO | tail -60
+          bash studio/sandbox.sh lend "/box/w/${{ matrix.part }}"
+          chmod 0711 /box/w
+      - name: Work
+        run: |
+          w="/box/w/${{ matrix.part }}"; rc=0; start=$(date +%s)
+          if [ "${{ matrix.part }}" = mix ]; then bash studio/sandbox.sh run "$w" music-render "$w" > "$RUNNER_TEMP/log.txt" 2>&1 || rc=$?
+          else bash studio/sandbox.sh run "$w" bash /opt/song/make.sh "$w" > "$RUNNER_TEMP/log.txt" 2>&1 || rc=$?; fi
+          echo "exit $rc after $(( $(date +%s) - start )) s"
+          grep -E '^\{"(did|take)|Error|broke|understood|did not play' "$RUNNER_TEMP/log.txt" | tail -60 || true
       - name: Close
         if: always()
-        run: bash studio/sandbox.sh done /box/w; find /box/w/${{ matrix.voice }} -type f | wc -l
+        run: bash studio/sandbox.sh done "/box/w/${{ matrix.part }}"; cp "$RUNNER_TEMP/log.txt" "/box/w/${{ matrix.part }}/log.txt"
       - name: Seal
         if: always()
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
-          rm -rf /box/w/${{ matrix.voice }}/takes/raw
-          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.pack('/box/w/${{ matrix.voice }}'),box.state_key(),'bench'))"
+          rm -rf "/box/w/${{ matrix.part }}/takes/raw" "/box/w/${{ matrix.part }}/music/assets"
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.pack('/box/w/${{ matrix.part }}'),box.state_key(),'bench'))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
-        with: { name: "song-${{ matrix.voice }}", path: out, retention-days: 1, compression-level: 0 }
+        with: { name: "song-${{ matrix.part }}", path: out, retention-days: 1, compression-level: 0 }

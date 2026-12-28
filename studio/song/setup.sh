@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=/opt/song
 want=${1:?}; case "$want" in sing) folders='^(ace|demucs|ear1|ear2|who)/'; list=requirements.txt ;; ears) folders='^(ear1|ear2)/'; list=requirements.ears.txt ;; *) exit 2 ;; esac
 sudo install -d -o "$USER" -m 0755 "$root"
-python3 -m venv "$root/venv"
+python3.12 -m venv "$root/venv"        # the version the lists are made for; the job's own python3 may be another
 "$root/venv/bin/python" -m pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: \
   --extra-index-url https://download.pytorch.org/whl/cpu -r "$here/$list"
 one() {

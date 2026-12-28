@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 import re
 import sys
 import wave
@@ -31,7 +30,7 @@ class Bad(Exception):
 
 
 def _num(v, lo, hi):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi        # false for nan; no isfinite(), it breaks on a number with 400 digits
 
 
 def json_file(path, limit=2 << 20):
@@ -328,6 +327,9 @@ def wav_seconds(b):
     return n / sr
 
 
+PITCH = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B")
+
+
 def take(v, seconds, song):
     """What the singing step says about its take: numbers only. The words are the story's own, never the ones it sends back."""
     if not isinstance(v, dict) or v.get("singer") != song["voice"] or not _num(v.get("bpm"), song["bpm"] * .96, song["bpm"] * 1.04) or not 5 < seconds < 60:
@@ -341,8 +343,12 @@ def take(v, seconds, song):
                 any(not _num(x.get(k), 0, seconds + .01) for k in ("from", "start", "end", "to")) or not x["from"] <= x["start"] < x["end"] <= x["to"] or \
                 not .5 <= x["end"] - x["start"] <= 8 or x["start"] - x["from"] > .5 or x["to"] - x["end"] > .8:
             raise Bad("voice.json: a line is wrong")
+        notes = x.get("notes")
+        if not isinstance(notes, list) or len(notes) > 40 or any(not isinstance(q, list) or len(q) != 3 or not _num(q[0], 0, 9) or not _num(q[1], 24, 100) or not _num(q[2], 0, 9) for q in notes):
+            raise Bad("voice.json: the notes of a line are wrong")
         last = x["n"]
-        out.append({"n": x["n"], "words": song["lines"][x["n"] - 1]["words"], **{k: round(float(x[k]), 3) for k in ("from", "start", "end", "to")}})
+        out.append({"n": x["n"], "words": song["lines"][x["n"] - 1]["words"], **{k: round(float(x[k]), 3) for k in ("from", "start", "end", "to")},
+                    "notes": [[round(float(a), 2), PITCH[int(m) % 12] + str(int(m) // 12 - 1), round(float(d), 2)] for a, m, d in notes]})
     if len(out) < 4:
         raise Bad("voice.json: fewer than 4 lines can be used")
     steps, gaps = v.get("steps"), v.get("gaps")

@@ -221,7 +221,7 @@ def likeness():
 
 
 def tune(y, sr):
-    """The steps between sung notes and the time between them. A new key does not hide a copy."""
+    """The steps between sung notes and the time between them (a new key does not hide a copy), and the notes: (second, midi number, length)."""
     import librosa
     import numpy as np
     p, v, _ = librosa.pyin(y, fmin=75, fmax=900, sr=sr, frame_length=2048)
@@ -243,12 +243,12 @@ def tune(y, sr):
             out[-1] = (out[-1][0], x[1], x[0] + x[2] - out[-1][0])
         else:
             out.append(x)
-    return [b[1] - a[1] for a, b in zip(out, out[1:])], [round(float(b[0] - a[0]), 3) for a, b in zip(out, out[1:])]
+    return [b[1] - a[1] for a, b in zip(out, out[1:])], [round(float(b[0] - a[0]), 3) for a, b in zip(out, out[1:])], out
 
 
 def copied(a, b):
     """Refused: 7 equal steps in a row in the same rhythm, 10 whatever the rhythm, or 78 percent of the whole."""
-    (s, t), (u, w) = a, b
+    (s, t), (u, w) = a[:2], b[:2]
 
     def run(ok):
         prev, top = [0] * (len(u) + 1), 0
@@ -279,8 +279,10 @@ def tempo(beats, bpm):
 
 def starts(y, sr, a, before):
     """Where the voice really begins near second a: listeners are off by a tenth or two."""
+    lo, hi, h = max(before, a - .3), min(a + .3, len(y) / sr - .03), int(.01 * sr)
+    if hi - lo < .05:                           # the line before runs into this one, or the take is over
+        return round(max(before, a), 3)
     import numpy as np
-    lo, hi, h = max(before, a - .3), a + .3, int(.01 * sr)
     e = np.array([np.sqrt((y[i:i + 2 * h] ** 2).mean()) for i in range(int(lo * sr), int(hi * sr), h)])
     top = np.percentile(np.abs(y), 99) * .5
     k = int(np.argmin(e[:max(1, int((a + .1 - lo) / .01))]))
@@ -338,6 +340,8 @@ def pick(job, out):
     if not fine:
         return 3
     row, lines, steps, bpm, x, sr = max(fine, key=lambda q: (q[0]["good"], q[0]["like"]))
+    for q in lines:                             # what is sung, for whoever writes the chords under it: [seconds after the first word, midi number, length]
+        q["notes"] = [[round(max(0.0, float(a - q["start"])), 2), m, round(float(d), 2)] for a, m, d in steps[2] if q["start"] - .1 <= a < q["end"]][:40]
     res = out.parent / "result"
     res.mkdir(exist_ok=True)
     sf.write(res / "take.wav", x, sr, subtype="PCM_16")
