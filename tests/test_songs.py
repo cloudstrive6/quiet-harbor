@@ -156,7 +156,11 @@ class Take(unittest.TestCase):
         v = C.take(W.voice(), 30, self.song)[0]
         rows = [{"n": x["n"], "start": x["start"], "end": x["end"], "words": "not ours"} for x in v["lines"]]
         self.assertEqual(C.sung_report({"sung": rows}, v, 30)[0][0], self.song["lines"][0]["words"])
-        for x in ({}, {"sung": rows[:3]}, {"sung": rows * 5}, {"sung": [{**rows[0], "n": 99}, *rows[1:]]}, {"sung": [{**rows[0], "start": 40}, *rows[1:]]}, {"sung": "all"}):
+        self.assertEqual(len(C.sung_report({"sung": rows[:3]}, v, 30)), 3)      # one line was not understood and left out
+        for voice in ({"left_out": True}, {"left_out": False}):                 # only the listening step may say so
+            with self.assertRaises(C.Bad):
+                C.score({**W.score("n1"), "voice": voice}, W.TIMING, "n1")
+        for x in ({}, {"sung": rows[:2]}, {"sung": rows * 5}, {"sung": [{**rows[0], "n": 99}, *rows[1:]]}, {"sung": [{**rows[0], "start": 40}, *rows[1:]]}, {"sung": "all"}):
             with self.assertRaises(C.Bad):
                 C.sung_report(x, v, 30)
 
@@ -204,7 +208,7 @@ class Ears(unittest.TestCase):
             v = {"lines": [[2, 9], [1, 1], [3, 20]], "level": 8}
             self.assertEqual(run(1, [], v), (0, v))
             self.assertEqual(run(1, [1], v), (10, {**v, "level": 9, "duck": 3}))
-            self.assertEqual(run(2, [1], v), (10, {**v, "lines": [[1, 1], [3, 20]]}))      # the second one that is heard, not the second in the file
+            self.assertEqual(run(2, [1], v), (10, {**v, "lines": [[1, 1], [3, 20]], "left_out": True}))      # the second one that is heard, not the second in the file
 
 
 class Jobs(unittest.TestCase):

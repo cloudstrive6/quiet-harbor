@@ -415,6 +415,8 @@ def score(s, t, iid):
     if not _num(at, 0, 60) or abs(at - t["turn"]) > .05:
         raise Bad(f"score.json: the turn is at {t['turn']} s")
     fx = [x.get("t") for x in s.get("effects") or [] if isinstance(x, dict)]
+    if "left_out" in (s.get("voice") or {}):
+        raise Bad("score.json: left_out is not the composer's to set")
     lost = [x["name"] for x in t["events"] if x["level"] >= .4 and not any(_num(v, -1, 60) and abs(v - x["t"]) <= .12 for v in fx)]
     if lost:
         raise Bad("score.json: no effect within 0.12 s of these events: " + ", ".join(lost))
@@ -445,7 +447,7 @@ def sound_report(rep, known):
 def sung_report(rep, voice, end):
     """[words, first second, last second] of every line that is in the finished music: times from the render, words from the story."""
     own, rows = {x["n"]: x["words"] for x in voice["lines"]}, rep.get("sung") if isinstance(rep, dict) else None
-    if not isinstance(rows, list) or not 4 <= len(rows) <= 20 or any(not isinstance(x, dict) or x.get("n") not in own or not _num(x.get("start"), 0, end) or
+    if not isinstance(rows, list) or not 3 <= len(rows) <= 20 or any(not isinstance(x, dict) or x.get("n") not in own or not _num(x.get("start"), 0, end) or
                                                                      not _num(x.get("end"), x["start"], end) for x in rows):
         raise Bad("the render does not say what the singer sings")
     return [[own[x["n"]], round(x["start"], 1), round(x["end"], 1)] for x in rows]

@@ -1,4 +1,4 @@
-"""Break one rule at a time in a copy of this repo and check that the tests notice.   python tests/breaks.py [word]
+"""Break one rule at a time in a copy of this repo and check that the tests notice.   python tests/breaks.py [word [part parts]]
 
 A break only counts as caught when a test fails. A run that takes too long, or a break that no longer fits the code, does not.
 """
@@ -104,6 +104,8 @@ BREAKS += [
     ("song: the singing job gets the main key", STUDIO, "      - name: Walls\n        run: bash studio/sandbox.sh setup\n      - name: Open the bundle\n        env:\n          BOX_KEY: ${{ secrets.BOX_KEY }}\n        run: /usr/bin/python3 -I studio/box.py open --stage sing",
      "      - name: Walls\n        run: bash studio/sandbox.sh setup\n      - name: Open the bundle\n        env:\n          STATE_KEY: ${{ secrets.STATE_KEY }}\n          BOX_KEY: ${{ secrets.BOX_KEY }}\n        run: /usr/bin/python3 -I studio/box.py open --stage sing"),
     ("song: a new story may leave out its hook", PIPE, 'old = s["step"] != "reserved" and "hook" not in story', 'old = "hook" not in story'),
+    ("song: three clear lines are no song", CHECKS, "not 3 <= len(rows) <= 20", "not 4 <= len(rows) <= 20"),
+    ("song: the composer may ask for less", CHECKS, 'if "left_out" in (s.get("voice") or {}):', "if False:"),
     ("song: a late hook", CHECKS, 'if p["shots"][2]["t"] > HOOK_BY:', "if False:"),
     ("song: a lost machine costs the song", PIPE, "for n in range(1, SINGERS + 1):", "for n in range(1, SINGERS):"),
     ("song: the shorter take is kept", PIPE, 'len(voice["lines"]) > len(best[1]["lines"])', 'len(voice["lines"]) < len(best[1]["lines"])'),
@@ -139,6 +141,9 @@ def one(b):
 
 if __name__ == "__main__":
     chosen = [b for b in BREAKS if not sys.argv[1:] or sys.argv[1] in b[0]]
+    if len(sys.argv) == 4:
+        chosen = chosen[int(sys.argv[2])::int(sys.argv[3])]
+        assert chosen, "no such part"
     bad = 0
     with ThreadPoolExecutor(min(3, os.cpu_count() or 1)) as pool:
         for name, said in (f.result() for f in as_completed([pool.submit(one, b) for b in chosen])):

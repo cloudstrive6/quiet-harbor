@@ -39,7 +39,10 @@ jobs:
   breaks:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2] }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -50,4 +53,6 @@ jobs:
       - run: "python -m pip install -q --disable-pip-version-check --require-hashes --only-binary :all: -r requirements.txt"
       - name: Film tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
-      - run: "python tests/breaks.py song:"
+      - run: "python tests/breaks.py song: \"$PART\" 3"
+        env:
+          PART: ${{ matrix.part }}
