@@ -152,6 +152,11 @@ class Ears(unittest.TestCase):
         self.assertEqual(singer.place(lines, []), [None] * 3)
         self.assertLess(singer.place(["It was never my storm"], self.said("it was never my story"))[0][0], 1)
 
+    def test_where_a_line_begins(self):
+        y = [0.0] * 4 * 8000
+        self.assertEqual(singer.starts(y, 8000, 1.1, 1.5), 1.5)         # two lines that run into each other
+        self.assertEqual(singer.starts(y, 8000, 4.4, 0), 4.4)           # a word beyond the end
+
     def test_a_copied_tune(self):
         a = ([2, -1, 3, -2, 5, -4, 1, 2, -3, 1, 4], [.4, .3, .5, .4, .6, .3, .4, .5, .3, .4, .5])
         b = ([1, 1, -5, 7, -2, 2, 6, -1, -1, 3, -6], [.2] * 11)

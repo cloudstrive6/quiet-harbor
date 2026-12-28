@@ -279,8 +279,10 @@ def tempo(beats, bpm):
 
 def starts(y, sr, a, before):
     """Where the voice really begins near second a: listeners are off by a tenth or two."""
+    lo, hi, h = max(before, a - .3), min(a + .3, len(y) / sr - .03), int(.01 * sr)
+    if hi - lo < .05:                           # the line before runs into this one, or the take is over
+        return round(max(before, a), 3)
     import numpy as np
-    lo, hi, h = max(before, a - .3), a + .3, int(.01 * sr)
     e = np.array([np.sqrt((y[i:i + 2 * h] ** 2).mean()) for i in range(int(lo * sr), int(hi * sr), h)])
     top = np.percentile(np.abs(y), 99) * .5
     k = int(np.argmin(e[:max(1, int((a + .1 - lo) / .01))]))

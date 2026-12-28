@@ -384,7 +384,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(len(self.control["prompts"]), pipe.PAUSES + 1)
 
     def test_every_job_that_breaks_twice_ends_the_film(self):
-        for j in JOBS:
+        for j in [x for x in JOBS if x not in ("sing", "voice")]:       # those two can only cost the song: see test_songs.py
             with self.subTest(job=j):
                 self.setUp()
                 for _ in range(2):
@@ -665,14 +665,14 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("needs:", body)                # a failed post must not stop the studio
         tg = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"}
         store = {"STATE_KEY", "BOX_KEY"}
-        want = {"reserve": store, "alert": tg, "write": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "plan": store, "build": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "accept": store,
+        want = {"reserve": store, "alert": tg, "write": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "plan": store, "sing": {"BOX_KEY"}, "voice": store, "build": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "accept": store,
                 "render": {"BOX_KEY"}, "finish": store, "judge": {"BOX_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}, "decide": store, "queue": {*store, "CONFIG", *tg}, "fail": {*store, *tg}}
         for j, body in jobs.items():
             with self.subTest(job=j):
                 self.assertEqual(set(re.findall(r"secrets\.(\w+)", body)), want[j])
                 steps = re.split(r"(?m)^      - ", body)[1:]
                 self.assertIn("persist-credentials: false", steps[0])
-                untrusted = j in ("write", "build", "render", "judge")
+                untrusted = j in ("write", "sing", "build", "render", "judge")
                 self.assertEqual("contents: read" in body.split("steps:")[0], untrusted or j == "alert")
                 for s in steps:
                     name = s.split("\n")[0]
