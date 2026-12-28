@@ -198,9 +198,18 @@ class Jobs(unittest.TestCase):
         for word in ("STATE_KEY", "GH_TOKEN", "CLAUDE", "contents: write"):
             self.assertNotIn(word, j)
         self.assertIn("\n    continue-on-error: true\n", j)
-        self.assertRegex(j, r"sandbox\.sh run /box/w bash /opt/song/make\.sh /box/w > /box/log/log\.txt 2>&1")
+        self.assertRegex(j, r'sandbox\.sh run /box/w bash /opt/song/make\.sh /box/w "\$\{\{ matrix\.part \}\}" > /box/log/log\.txt 2>&1')
         for other in ("fail", "next", "build"):
             self.assertNotIn("sing", self.needs(other))
+
+    def test_the_two_machines_fit_together(self):
+        n = [str(i + 1) for i in range(pipe.SINGERS)]
+        self.assertIn("fail-fast: false\n      matrix: { part: [" + ", ".join(n) + "] }", self.jobs["sing"])
+        self.assertEqual(self.jobs["sing"].count("matrix.part }}"), 4)
+        self.assertEqual(re.findall(r"name: (out-sing\d), path: in/(out-sing\d) ", self.jobs["voice"]), [(f"out-sing{i}",) * 2 for i in n])
+        text = (ROOT / "studio/song/make.sh").read_text(encoding="utf-8")
+        self.assertIn("n=$(( (${2:-1} - 1) * 4 ))", text)
+        self.assertIn("for takes in $n:$((n + 2)) $((n + 2)):$((n + 4)); do", text)
 
     def test_the_voice_job_is_part_of_the_chain(self):
         for other in ("fail", "next", "build"):
@@ -252,6 +261,17 @@ class Way(T.Studio):
         self.assertEqual(slot(), "duet")                # a turn that was not taken stays open
         film("duet", "skipped")
         self.assertEqual(slot(), "duet")                # a film that never came out does not count
+
+    def test_one_machine_is_enough(self):
+        for how in (("broke", ""), ("", "broke"), ("bad", ""), ("fewer", ""), ("", "fewer")):
+            with self.subTest(how=how):
+                self.setUp()
+                self.sing = how
+                self.run_once()
+                s = self.state()
+                self.assertEqual((s["step"], s["song"], s["sung"]), ("queued", "ready", "low_male"), s["log"])
+                said = [x for x in s["log"] if "good lines was kept" in x]
+                self.assertEqual([f"a take with {len(W.voice()['lines'])} good lines" in x for x in said], [True], s["log"])
 
     def test_no_take_means_an_instrumental(self):
         plain = {"files": {"music/videos/n0001.json": W.score("n0001")}}

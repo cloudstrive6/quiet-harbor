@@ -46,6 +46,7 @@ FIX_ROUNDS = 2          # trips back to the builder per film; the second only fo
 WRITE_ROUNDS, CRITIC_ROUNDS = 3, 2
 STAGE_CALLS = {"write": 2 * WRITE_ROUNDS, "build": 2, "judge": 2}
 STAGE_MINUTES = {"write": 90, "build": 280, "judge": 80}
+SINGERS = 2             # machines that sing at the same time, four takes each (the matrix in studio.yml)
 SING_TRIES = 2          # runs that may start on one film's song; one that ends without a take drops it at once
 LEAST_MINUTES = 30      # no AI step starts with less
 CRAFT_PASS = 4.3
@@ -311,7 +312,7 @@ def give(st, s, stage, out, tmp):
         parts = lambda name: [x["words"] for x in song["lines"] if x["part"] == name]
         wj(b / "job.json", {"singer": song["voice"], "bpm": song["bpm"], "key": song["key"], "duration": own["duration"], "lines": [x["words"] for x in song["lines"]], "verse": len(parts("verse")), "split": own["split"], "like": own["like"],
                             "caption": own["caption"].replace("{bpm}", f"{song['bpm']:g}"), "lyrics": ["[verse]", *parts("verse"), "", "[chorus]", *parts("chorus"), "", "[outro]"],
-                            "takes": [{"name": f"t{i + 1}", "seed": own["seed"] + i} for i in range(4)]})
+                            "takes": [{"name": f"t{i + 1}", "seed": own["seed"] + i} for i in range(4 * SINGERS)]})
         shutil.copyfile(k / "song" / f"{song['voice']}.wav", b / "reference.wav")
         (b / "songs.json").write_bytes(st.get("songs.json") or (k / "song/songs.json").read_bytes())
     elif stage == "build":
@@ -710,23 +711,31 @@ def cmd_voice(a, st, s, tmp):
     """Keep the take if it passes; without one, the film goes on as an instrumental."""
     step_is(s, "written")
     if s.get("song") == "wanted":
-        got = tmp / "got"
-        try:
-            names, _ = took(a, "sing", got, ("voice.json", "take.wav", "log.txt"), max_bytes=80 << 20)
-            if "log.txt" in names:
-                st.put(wk(s, "song/log.txt"), (got / "log.txt").read_bytes()[-200_000:])
-            if not {"voice.json", "take.wav"} <= set(names):
-                raise Problem("no take passed its checks")
-            wav = (got / "take.wav").read_bytes()
-            voice, tune = C.take(C.json_file(got / "voice.json"), C.wav_seconds(wav), need_json(st, wk(s, "story.json"))["song"])
+        best, why = None, []
+        for n in range(1, SINGERS + 1):             # each machine by itself: a lost or a bad one never costs the other's take
+            got = tmp / f"got{n}"
+            try:
+                names, _ = took(a, f"sing{n}", got, ("voice.json", "take.wav", "log.txt"), max_bytes=80 << 20)
+                if "log.txt" in names:
+                    st.put(wk(s, f"song/log{n}.txt"), (got / "log.txt").read_bytes()[-200_000:])
+                if not {"voice.json", "take.wav"} <= set(names):
+                    raise Problem("no take passed its checks")
+                wav = (got / "take.wav").read_bytes()
+                voice, tune = C.take(C.json_file(got / "voice.json"), C.wav_seconds(wav), need_json(st, wk(s, "story.json"))["song"])
+                if best is None or len(voice["lines"]) > len(best[1]["lines"]):
+                    best = wav, voice, tune
+            except (Problem, C.Bad, box.BadBox, OSError, ValueError, KeyError, TypeError) as e:
+                why.append(f"machine {n}: {str(e)[:200]}")
+        if best:
+            wav, voice, tune = best
             st.put(wk(s, "song/take.wav"), wav)
             st.put_json(wk(s, "song/voice.json"), voice)
             st.put_json(wk(s, "song/tune.json"), tune)
             s["song"] = "ready"
-            log(s, f"a take with {len(voice['lines'])} good lines was kept")
+            log(s, "; ".join([f"a take with {len(voice['lines'])} good lines was kept", *why]))
             save(st, s)
-        except (Problem, C.Bad, box.BadBox, OSError, ValueError, KeyError, TypeError) as e:
-            drop_song(st, s, str(e)[:300])
+        else:
+            drop_song(st, s, "; ".join(why))
     (tmp / "g").mkdir()
     give(st, s, "build", a.out, tmp / "g")
 

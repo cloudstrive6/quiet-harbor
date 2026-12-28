@@ -160,6 +160,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2] }     # two machines, other takes on each: GitHub loses a machine now and then, and a take often fails
     permissions: { contents: read }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -177,27 +180,27 @@ jobs:
       - name: Open the bundle
         env:
           BOX_KEY: ${{ secrets.BOX_KEY }}
-        run: /usr/bin/python3 -I studio/box.py open --stage sing --box in --work /box/w --key "$RUNNER_TEMP/once/key" --out out
+        run: /usr/bin/python3 -I studio/box.py open --stage sing --part "${{ matrix.part }}" --box in --work /box/w --key "$RUNNER_TEMP/once/key" --out out
       - name: Sing
         run: |
           mkdir -m 0700 /box/log
           bash studio/sandbox.sh lend /box/w
-          # the singer needs 12 of the machine's 16 GB: with a ceiling it swaps or dies alone, and never takes the machine with it
+          # the singer needs 12 of the machine's 16 GB: the ceiling leaves some for the runner. GitHub still loses a machine now and then; see matrix
           sudo systemd-run --quiet --scope -p MemoryMax=13G -p CPUWeight=20 -p IOWeight=20 --uid="$(id -u)" --gid="$(id -g)" \
-            env PATH="$PATH" pythonLocation="${pythonLocation:-}" PP_BOX_SECONDS=3000 bash studio/sandbox.sh run /box/w bash /opt/song/make.sh /box/w > /box/log/log.txt 2>&1 || echo "no take"
+            env PATH="$PATH" pythonLocation="${pythonLocation:-}" PP_BOX_SECONDS=3000 bash studio/sandbox.sh run /box/w bash /opt/song/make.sh /box/w "${{ matrix.part }}" > /box/log/log.txt 2>&1 || echo "no take"
       - name: Close the sandbox
         if: always()
         run: bash studio/sandbox.sh done /box/w
       - name: Seal the results
         if: always()
-        run: env -i PATH=/usr/bin:/bin GITHUB_RUN_ID="$GITHUB_RUN_ID" /usr/bin/python3 -I studio/box.py seal --stage sing --work /box --key "$RUNNER_TEMP/once/key" --out out --take w/result=. log=.
+        run: env -i PATH=/usr/bin:/bin GITHUB_RUN_ID="$GITHUB_RUN_ID" /usr/bin/python3 -I studio/box.py seal --stage sing --part "${{ matrix.part }}" --work /box --key "$RUNNER_TEMP/once/key" --out out --take w/result=. log=.
       - name: Only sealed files may leave
         id: sealed
         if: always()
         run: env -i PATH=/usr/bin:/bin GITHUB_RUN_ID="$GITHUB_RUN_ID" /usr/bin/python3 -I studio/box.py verify --out out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.sealed.outcome == 'success'
-        with: { name: out-sing, path: out, retention-days: 1, if-no-files-found: ignore, compression-level: 0, overwrite: true }
+        with: { name: "out-sing${{ matrix.part }}", path: out, retention-days: 1, if-no-files-found: ignore, compression-level: 0, overwrite: true }
 
   voice:
     needs: [reserve, plan, sing]
@@ -212,7 +215,10 @@ jobs:
         run: bash studio/setup.sh base
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true
-        with: { name: out-sing, path: in/out-sing }
+        with: { name: out-sing1, path: in/out-sing1 }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with: { name: out-sing2, path: in/out-sing2 }
       - name: Accept the take, or go on without a singer
         id: go
         env:

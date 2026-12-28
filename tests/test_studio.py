@@ -86,21 +86,19 @@ class Studio(unittest.TestCase):
                 res[j] = "failure"
                 continue
             if j in ("write", "sing", "build", "judge", "render"):
+                if j == "sing":                 # never red, whatever happens inside
+                    self.sing_all(art)
+                    res[j] = "success"
+                    continue
                 w = self.t / f"w{self.n}-{j}"
                 key = self.t / f"key{self.n}-{j}"
                 box.receive(art / f"in-{j}", w, j, key, art / f"out-{j}")
                 if j == "render":
                     rc = self.render(w)
-                elif j == "sing":
-                    rc = 0                      # never red, whatever happens inside
-                    self.sings(w)
                 else:
                     for n in ("PP_SANDBOX_AI", "PP_SANDBOX_RUN"):
                         os.environ[n] = json.dumps([sys.executable, ME, "box", str(w)])
                     rc, _ = self.call(j, "--work", w)
-                if j == "sing" and getattr(self, "sing", "") == "broke":
-                    res[j] = "success"
-                    continue
                 box.give_back(w, ["result=."], art / f"out-{j}", j, key)
                 assert box.verify(art / f"out-{j}")
             else:
@@ -118,15 +116,31 @@ class Studio(unittest.TestCase):
         self.control = json.loads((self.t / "control.json").read_text(encoding="utf-8"))
         return res
 
-    def sings(self, w):
+    def sing_all(self, art):
+        """Every machine of the singing job. self.sing: how it goes, for all of them or one by one."""
+        how = getattr(self, "sing", "")
+        for i in range(pipe.SINGERS):
+            n, h = str(i + 1), how if isinstance(how, str) else how[i]
+            w, key, out = self.t / f"w{self.n}-sing{n}", self.t / f"key{self.n}-sing{n}", art / f"out-sing{n}"
+            box.receive(art / "in-sing", w, "sing", key, out, n)
+            self.sings(w, h)
+            if h == "broke":                    # the machine is gone, and nothing was uploaded
+                shutil.rmtree(out)
+                continue
+            box.give_back(w, ["result=."], out, "sing" + n, key)
+            assert box.verify(out)
+
+    def sings(self, w, how):
         job = json.loads((w / "job.json").read_text(encoding="utf-8"))
-        assert job["lyrics"][0] == "[verse]" and "{" not in job["caption"] and len(job["takes"]) == 4 and (w / "reference.wav").is_file() and "older" in json.loads((w / "songs.json").read_text())
-        r, how = w / "result", getattr(self, "sing", "")
+        assert job["lyrics"][0] == "[verse]" and "{" not in job["caption"] and len({x["seed"] for x in job["takes"]}) == 4 * pipe.SINGERS and (w / "reference.wav").is_file() and "older" in json.loads((w / "songs.json").read_text())
+        r = w / "result"
         r.mkdir()
-        if how in ("", "bad", "short"):
+        if how in ("", "bad", "short", "fewer"):
             v = W.voice()
             if how == "bad":
                 v["lines"][0]["n"] = 44
+            if how == "fewer":
+                v["lines"].pop()
             (r / "voice.json").write_text(json.dumps(v))
             (r / "take.wav").write_bytes(W.tone(3 if how == "short" else 34))
         elif how == "none":
