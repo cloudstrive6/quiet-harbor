@@ -291,6 +291,20 @@ class Studio(unittest.TestCase):
         self.run_once()
         self.assertEqual(self.state()["step"], "queued")
 
+    def test_one_wrong_word_does_not_cost_the_film(self):
+        no = {**W.CRITIC, "honest": False, "why": "The title says that the coat kept falling, and it falls once."}
+        self.control["critic"] = [no, no]
+        self.run_once()
+        self.assertEqual(self.state()["step"], "queued", self.state()["log"])
+        self.assertIn("kept falling", [p for n, p in self.control["prompts"] if n == "write"][2])
+
+    def test_a_story_that_stays_untrue_is_never_filmed(self):
+        self.control["default"]["critic"] = {**W.CRITIC, "honest": False}
+        self.run_once()
+        self.assertEqual((self.state()["step"], self.queue()), ("reserved", []))
+        self.assertEqual([n for n, _ in self.control["prompts"]], ["write", "critic"] * pipe.WRITE_ROUNDS)
+        self.assertEqual(self.state()["ai_calls"], pipe.STAGE_CALLS["write"])
+
     def test_a_render_that_stops_says_why(self):
         self.stop_render = "Error: ReferenceError lamp is not defined"
         self.run_once()

@@ -44,7 +44,7 @@ PAUSES = 3              # waits for a usage limit per step; at the next one the 
 RENDERS = 2             # render runs per version
 FIX_ROUNDS = 2          # trips back to the builder per film; the second only for something broken, never for a low score
 WRITE_ROUNDS, CRITIC_ROUNDS = 3, 2
-STAGE_CALLS = {"write": WRITE_ROUNDS + CRITIC_ROUNDS, "build": 2, "judge": 2}
+STAGE_CALLS = {"write": 2 * WRITE_ROUNDS, "build": 2, "judge": 2}
 STAGE_MINUTES = {"write": 90, "build": 280, "judge": 80}
 SING_TRIES = 2          # runs that may start on one film's song; one that ends without a take drops it at once
 LEAST_MINUTES = 30      # no AI step starts with less
@@ -550,17 +550,15 @@ def cmd_write(a, work, res):
             note = bullets(errs)
             continue
         critics += 1
-        last = critics == CRITIC_ROUNDS or n == WRITE_ROUNDS - 1
+        last = critics >= CRITIC_ROUNDS or n == WRITE_ROUNDS - 1
         said = agent.run("critic", md("critic.md") + "\n\nThe story:\n" + json.dumps(story, ensure_ascii=False), C.CRITIC, timeout=1200)
         good = said["safe"] and said["honest"]
-        # the last critic may still wish for more; only a story that is unsafe or untrue stops here
+        # from the second critic on, wishes no longer hold a story; one that is unsafe or untrue is mended while drafts are left
         if good and (not said["must_change"] or last):
             wj(res / "story.json", story)
             wj(res / "critic.json", said)
             return
         note = bullets(said["must_change"] + [f"it can be read as: {x}" for x in said["could_be_read_as"]] + ([] if good else ["the critic calls it unsafe or untrue: " + said["why"]]))
-        if last:                                # a draft that nobody could judge is not worth writing
-            break
     raise agent.Failed("no story passed: " + note[:1200])
 
 
