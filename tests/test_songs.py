@@ -198,14 +198,14 @@ class Jobs(unittest.TestCase):
         for word in ("STATE_KEY", "GH_TOKEN", "CLAUDE", "contents: write"):
             self.assertNotIn(word, j)
         self.assertIn("\n    continue-on-error: true\n", j)
-        self.assertRegex(j, r'sandbox\.sh run /box/w bash /opt/song/make\.sh /box/w "\$\{\{ matrix\.part \}\}" > /box/log/log\.txt 2>&1')
+        self.assertRegex(j, r'sandbox\.sh run /box/w bash /opt/song/make\.sh /box/w "\$PART" > /box/log/log\.txt 2>&1')
         for other in ("fail", "next", "build"):
             self.assertNotIn("sing", self.needs(other))
 
     def test_the_two_machines_fit_together(self):
         n = [str(i + 1) for i in range(pipe.SINGERS)]
         self.assertIn("fail-fast: false\n      matrix: { part: [" + ", ".join(n) + "] }", self.jobs["sing"])
-        self.assertEqual(self.jobs["sing"].count("matrix.part }}"), 4)
+        self.assertEqual((self.jobs["sing"].count("matrix.part }}"), self.jobs["sing"].count('"$PART"')), (2, 3))
         self.assertEqual(re.findall(r"name: (out-sing\d), path: in/(out-sing\d) ", self.jobs["voice"]), [(f"out-sing{i}",) * 2 for i in n])
         text = (ROOT / "studio/song/make.sh").read_text(encoding="utf-8")
         self.assertIn("n=$(( (${2:-1} - 1) * 4 ))", text)
