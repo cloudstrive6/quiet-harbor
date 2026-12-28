@@ -152,6 +152,10 @@ class Ears(unittest.TestCase):
         self.assertEqual(singer.place(lines, []), [None] * 3)
         self.assertLess(singer.place(["It was never my storm"], self.said("it was never my story"))[0][0], 1)
 
+    def test_the_singer_cannot_take_the_machine_down(self):
+        y = (ROOT / ".github/workflows/studio.yml").read_text(encoding="utf-8")
+        self.assertRegex(y, r"systemd-run [^\n]*MemoryMax=13G[^\n]*\\\n[^\n]*make\.sh")
+
     def test_where_a_line_begins(self):
         y = [0.0] * 4 * 8000
         self.assertEqual(singer.starts(y, 8000, 1.1, 1.5), 1.5)         # two lines that run into each other
