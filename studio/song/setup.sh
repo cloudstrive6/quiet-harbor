@@ -31,5 +31,5 @@ if [ "$want" = sing ]; then
     sudo fallocate -l 12G /swap-song && sudo chmod 600 /swap-song && sudo mkswap -q /swap-song > /dev/null && sudo swapon /swap-song
   fi
 fi
-install -m 0644 "$here/singer.py" "$here/make.sh" "$root/"
+install -m 0644 "$here/singer.py" "$here/again.py" "$here/make.sh" "$root/"
 echo "song tools ready"
