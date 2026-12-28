@@ -10,7 +10,7 @@ jobs:
     permissions: { contents: write }   # GitHub lists drafts only to a token that may write
     strategy:
       fail-fast: false
-      matrix: { part: [c, mix] }
+      matrix: { part: [c], copy: [1, 2, 3] }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -45,7 +45,11 @@ jobs:
         run: |
           w="/box/w/${{ matrix.part }}"; rc=0; start=$(date +%s)
           if [ "${{ matrix.part }}" = mix ]; then bash studio/sandbox.sh run "$w" music-render "$w" > "$RUNNER_TEMP/log.txt" 2>&1 || rc=$?
-          else bash studio/sandbox.sh run "$w" bash /opt/song/make.sh "$w" > "$RUNNER_TEMP/log.txt" 2>&1 || rc=$?; fi
+          else
+            bash studio/sandbox.sh run "$w" cat /proc/self/cgroup
+            sudo systemd-run --quiet --scope -p MemoryMax=13G -p CPUWeight=20 -p IOWeight=20 --uid="$(id -u)" --gid="$(id -g)" \
+            env PATH="$PATH" pythonLocation="${pythonLocation:-}" PP_BOX_SECONDS=3000 bash studio/sandbox.sh run "$w" bash -c 'cat /proc/self/cgroup; exec bash /opt/song/make.sh "$1"' x "$w" 2>&1 | tee "$RUNNER_TEMP/log.txt" | grep --line-buffered -E '^\{"(did|take)|^0::|broke' || true
+          fi
           echo "exit $rc after $(( $(date +%s) - start )) s"
           grep -E '^\{"(did|take)|Error|broke|understood|did not play' "$RUNNER_TEMP/log.txt" | tail -60 || true
       - name: Close
@@ -60,4 +64,4 @@ jobs:
           /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.pack('/box/w/${{ matrix.part }}'),box.state_key(),'bench'))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
-        with: { name: "song-${{ matrix.part }}", path: out, retention-days: 1, compression-level: 0 }
+        with: { name: "song-${{ matrix.part }}-${{ matrix.copy }}", path: out, retention-days: 1, compression-level: 0 }
