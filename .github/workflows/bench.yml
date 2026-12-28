@@ -7,10 +7,10 @@ jobs:
   song:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    permissions: { contents: read }
+    permissions: { contents: write }   # GitHub lists drafts only to a token that may write
     strategy:
       fail-fast: false
-      matrix: { voice: [a, b] }
+      matrix: { voice: [a, b, c, d] }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -27,22 +27,24 @@ jobs:
       - name: Open the work
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -m 0700 /box/w
-          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.unpack(box.unseal(open('studio/song/bench.box','rb').read(),box.state_key(),'bench'),'/box/w')"
-          cp studio/song/singer.py /box/w/
+          gh release download kit-bench --repo "$GITHUB_REPOSITORY" --pattern song-bench.box --dir "$RUNNER_TEMP"
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.unpack(box.unseal(open('$RUNNER_TEMP/song-bench.box','rb').read(),box.state_key(),'bench'),'/box/w')"
+          ls /box/w
           bash studio/sandbox.sh lend /box/w
       - name: Sing
-        run: for s in plan sing decode hear; do bash studio/sandbox.sh run /box/w /opt/song/venv/bin/python -I singer.py $s ${{ matrix.voice }}/job.json ${{ matrix.voice }} 2>&1 | grep -E '^\{"did"|Error|error|not |^no ' | tail -30; done
+        run: bash studio/sandbox.sh run /box/w env SONG_ALL=1 bash /opt/song/make.sh /box/w/${{ matrix.voice }} 2>&1 | grep -E '^\{|Error|broke|the ' | grep -v INFO | tail -60
       - name: Close
         if: always()
-        run: bash studio/sandbox.sh done /box/w; ls /box/w/${{ matrix.voice }}
+        run: bash studio/sandbox.sh done /box/w; find /box/w/${{ matrix.voice }} -type f | wc -l
       - name: Seal
         if: always()
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
-          rm -rf /box/w/${{ matrix.voice }}/raw
+          rm -rf /box/w/${{ matrix.voice }}/takes/raw
           /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.move_in('out','out.box',box.seal(box.pack('/box/w/${{ matrix.voice }}'),box.state_key(),'bench'))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

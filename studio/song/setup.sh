@@ -2,11 +2,11 @@
 # The singer's tools, pinned: setup.sh sing | ears. Packages by hash, engine by commit, models by SHA-256 (models.txt).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=/opt/song
-want=${1:?}; case "$want" in sing) folders='^(ace|demucs|ear1|ear2|who)/' ;; ears) folders='^(ear1|ear2)/' ;; *) exit 2 ;; esac
+want=${1:?}; case "$want" in sing) folders='^(ace|demucs|ear1|ear2|who)/'; list=requirements.txt ;; ears) folders='^(ear1|ear2)/'; list=requirements.ears.txt ;; *) exit 2 ;; esac
 sudo install -d -o "$USER" -m 0755 "$root"
 python3 -m venv "$root/venv"
 "$root/venv/bin/python" -m pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: \
-  --extra-index-url https://download.pytorch.org/whl/cpu -r "$here/requirements${want#sing}.txt"
+  --extra-index-url https://download.pytorch.org/whl/cpu -r "$here/$list"
 one() {
   local sum=$1 file="$root/models/$3" url=$4 i
   mkdir -p "$(dirname "$file")"
@@ -31,4 +31,5 @@ if [ "$want" = sing ]; then
     sudo fallocate -l 12G /swap-song && sudo chmod 600 /swap-song && sudo mkswap -q /swap-song > /dev/null && sudo swapon /swap-song
   fi
 fi
+install -m 0644 "$here/singer.py" "$here/make.sh" "$root/"
 echo "song tools ready"
