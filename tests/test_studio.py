@@ -24,8 +24,8 @@ import store as S  # noqa: E402
 import studio_world as W  # noqa: E402
 
 ME = str(ROOT / "tests" / "studio_world.py")
-JOBS = ["write", "plan", "build", "accept", "render", "finish", "judge", "decide", "queue"]
-BEFORE = {"write": "reserve", "build": "plan", "render": "accept", "judge": "finish"}
+JOBS = ["write", "plan", "sing", "voice", "build", "accept", "render", "finish", "judge", "decide", "queue"]
+BEFORE = {"write": "reserve", "voice": "plan", "build": "plan", "render": "accept", "judge": "finish"}
 STARTS = {"write": "write", "build": "plan", "render": "accept", "judge": "finish", "decide": "decide", "queue": "queue"}      # as in studio.yml
 SHARED = tempfile.TemporaryDirectory()
 
@@ -73,10 +73,11 @@ class Studio(unittest.TestCase):
         rc, out = self.call("reserve", "--out", art / "in-write")
         stage, num = out.get("stage"), out.get("num", "")
         res = {"reserve": "failure" if rc else "success"}
-        ready = False
+        ready = sing = False
         for j in JOBS:
             before = JOBS[JOBS.index(j) - 1] if j != "write" else "reserve"
-            go = (res["reserve"] == "success" and stage == "write") if j == "write" else \
+            go = res.get("plan") == "success" and sing if j in ("sing", "voice") else \
+                res.get("plan") == "success" and (not sing or res["voice"] == "success") if j == "build" else (res["reserve"] == "success" and stage == "write") if j == "write" else \
                 (ready or stage == "queue") if j == "queue" else res.get(before) == "success" or STARTS.get(stage) == j
             if not go or stage == "none":
                 res[j] = "skipped"
@@ -84,28 +85,52 @@ class Studio(unittest.TestCase):
             if j in crash:
                 res[j] = "failure"
                 continue
-            if j in ("write", "build", "judge", "render"):
+            if j in ("write", "sing", "build", "judge", "render"):
                 w = self.t / f"w{self.n}-{j}"
                 key = self.t / f"key{self.n}-{j}"
                 box.receive(art / f"in-{j}", w, j, key, art / f"out-{j}")
                 if j == "render":
                     rc = self.render(w)
+                elif j == "sing":
+                    rc = 0                      # never red, whatever happens inside
+                    self.sings(w)
                 else:
                     for n in ("PP_SANDBOX_AI", "PP_SANDBOX_RUN"):
                         os.environ[n] = json.dumps([sys.executable, ME, "box", str(w)])
                     rc, _ = self.call(j, "--work", w)
+                if j == "sing" and getattr(self, "sing", "") == "broke":
+                    res[j] = "success"
+                    continue
                 box.give_back(w, ["result=."], art / f"out-{j}", j, key)
                 assert box.verify(art / f"out-{j}")
             else:
                 os.environ["PP_ENQUEUE_OUT"] = "1"
-                rc, got = self.call(j, "--num", num, "--box", art, "--out", art / f"in-{ {'plan': 'build', 'accept': 'render', 'finish': 'judge'}.get(j, 'none')}")
+                rc, got = self.call(j, "--num", num, "--box", art, "--out", art / "next")
                 ready = got.get("ready") == "yes"
+                sing = sing or got.get("sing") == "yes"
+                to = {"plan": "sing" if got.get("sing") else "build", "voice": "build", "accept": "render", "finish": "judge"}.get(j)
+                if to and (art / "next").exists():
+                    shutil.move(art / "next", art / f"in-{to}")
             res[j] = "failure" if rc else "success"
         if num and "failure" in res.values():
             os.environ["NEEDS"] = json.dumps({k: {"result": v} for k, v in res.items()})
             self.assertEqual(self.call("fail", "--num", num, "--box", art)[0], 0)
         self.control = json.loads((self.t / "control.json").read_text(encoding="utf-8"))
         return res
+
+    def sings(self, w):
+        job = json.loads((w / "job.json").read_text(encoding="utf-8"))
+        assert job["lyrics"][0] == "[verse]" and "{" not in job["caption"] and len(job["takes"]) == 4 and (w / "reference.wav").is_file() and "older" in json.loads((w / "songs.json").read_text())
+        r, how = w / "result", getattr(self, "sing", "")
+        r.mkdir()
+        if how in ("", "bad", "short"):
+            v = W.voice()
+            if how == "bad":
+                v["lines"][0]["n"] = 44
+            (r / "voice.json").write_text(json.dumps(v))
+            (r / "take.wav").write_bytes(W.tone(3 if how == "short" else 34))
+        elif how == "none":
+            (r / "log.txt").write_text("no take passed")
 
     def render(self, w):
         self.assertTrue((w / "film/draw/videos/film/scene.js").is_file())

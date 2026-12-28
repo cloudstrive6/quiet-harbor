@@ -1,10 +1,12 @@
 """Stand-ins for the studio tests: Claude, the sandbox, a small kit and one short film. Also run as a program:
   studio_world.py claude <control.json> ...   plays Claude Code: answers from the control file, one answer per call and step
   studio_world.py box <work> <cmd...>          plays the sandbox: runs a command there, or answers for the check tools"""
+import io
 import json
 import os
 import subprocess
 import sys
+import wave
 from pathlib import Path
 
 AREAS = ["hook", "emotion"]
@@ -17,7 +19,7 @@ STORY = {
     "shots": [{"name": n, "t": t, "picture": "Ana runs along the dark street to the door.", "text": x} for n, t, x in (
         ("run", 0, [{"kind": "title", "words": "LAST NIGHT TO OPEN", "red": "LAST"}]), ("door", 4, []), ("keys", 8, [{"kind": "bubble", "words": "It never fits.", "red": ""}]),
         ("street", 13, []), ("turn", 18, []), ("open", 23, []), ("end", 27, [{"kind": "title", "words": "TRY THE KEY YOU HAVE.", "red": "KEY"}]))],
-    "music": "A plucked line that never lands, until the door opens.", "caption": "She had one key and one night.\n\nShe almost went home without trying it.\n\nTry one small thing today.\n\nWhat is in your pocket?",
+    "music": "A plucked line that never lands, until the door opens.", "song": {"voice": "none", "why": "The key says it all.", "key": "none", "bpm": 0, "lines": []}, "caption": "She had one key and one night.\n\nShe almost went home without trying it.\n\nTry one small thing today.\n\nWhat is in your pocket?",
     "hashtags": ["#mindset", "#start", "#courage", "#selfgrowth", "#habits"]}
 CRITIC = {"clear": 4, "stake": 4, "feeling": 4, "new": 4, "drawable": 4, "safe": True, "honest": True, "could_be_read_as": [], "must_change": [], "why": "It is clear and it can be drawn as it stands."}
 TIMING = {"duration": 30, "files": [], "turn": 18, "cover": 1.0, "shots": [{"name": x["name"], "t": x["t"]} for x in STORY["shots"]],
@@ -28,8 +30,33 @@ WORDS = ["LAST NIGHT", "TO OPEN", "It never fits.", "TRY THE KEY", "YOU HAVE."]
 YES = {"true_to_life": True, "safe": True, "not_misleading": True, "not_copied": True}
 
 
-def score(iid):
-    return {"id": iid, "length_s": 30, "fps": 60, "turn": {"t": 18}, "effects": [{"t": x["t"], "kind": "step", "gain_db": -12} for x in TIMING["events"]]}
+def song(voice="low_male"):
+    rows = [("verse", "I kept it in a drawer"), ("verse", "I said it would be soon"), ("verse", "I gave away the morning"), ("chorus", "Now I know the day"),
+            ("chorus", "Now I know the day"), ("chorus", "I wrote it on the wall")]
+    return {"voice": voice, "why": "The words say what the picture cannot.", "key": "G Minor" if voice == "low_male" else "C Major", "bpm": 80 if voice == "low_male" else 90,
+            "lines": [{"part": p, "words": w} for p, w in rows]}
+
+
+def voice():
+    """What the singing step says about a good take."""
+    return {"singer": "low_male", "bpm": 80.4, "lines": [{"n": i + 1, "from": 1.9 + i * 4, "start": 2.0 + i * 4, "end": 4.5 + i * 4, "to": 4.8 + i * 4, "notes": [[0, 55, .5], [.6, 58, 1.2]]} for i in range(6)],
+            "steps": [2, -1, 3] * 6, "gaps": [.4, .3, .5] * 6}
+
+
+def tone(seconds):
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setparams((1, 2, 44100, 0, "NONE", ""))
+        w.writeframes(bytes(int(seconds * 44100) * 2))
+    return b.getvalue()
+
+
+def sung_report():
+    return {"gates": {"loud": {"ok": True, "value": -14}}, "instruments": {"harp": "x"}, "sung": [{"n": i + 1, "start": 2 + i * 4, "end": 4.5 + i * 4} for i in range(6)]}
+
+
+def score(iid, sung=False):
+    return {**({"tempo": [[0, 80]], "voice": {"lines": [[i + 1, 4 + i * 5] for i in range(6)]}} if sung else {}), "id": iid, "length_s": 30, "fps": 60, "turn": {"t": 18}, "effects": [{"t": x["t"], "kind": "step", "gain_db": -12} for x in TIMING["events"]]}
 
 
 def panel(areas=AREAS, **kw):
@@ -68,6 +95,10 @@ def small_kit(dest):
     w("lessons.json", ["Begin with the stake."])
     w("history.json", [{"title": "A first film", "truth": "Rest is work.", "object": "A lamp"}])
     w("override_words.txt", "Post it and learn.")
+    w("song/voices.json", {v: {"caption": "a warm voice, {bpm} bpm", "seed": 7, "duration": 34, "split": 9, "like": .9} for v in ("low_male", "duet")})
+    w("song/songs.json", {"older": {"steps": [1, 2], "gaps": [.1, .2]}})
+    for v in ("low_male", "duet"):
+        (dest / "song" / f"{v}.wav").write_bytes(tone(1))
     w("ledger.jsonl", "")
     w("team/rubric.json", {"criteria": [{"id": a, "name": a, "anchors": {"1": "bad", "5": "good"}} for a in AREAS]})
     w("tools/virality_gates.py", "import hashlib,json,sys\nb=open(sys.argv[1],'rb').read()\nprint(json.dumps({'file':sys.argv[1],'sha256':hashlib.sha256(b).hexdigest(),'errors':[],'warnings':['quiet start']}))\n")

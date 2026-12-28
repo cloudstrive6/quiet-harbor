@@ -34,3 +34,20 @@ jobs:
           PART: ${{ matrix.part }}
       - run: python tools/scan.py
         if: matrix.part == 0
+
+  # one rule broken at a time: do the tests notice? Only when started by hand
+  breaks:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: "python -m pip install -q --disable-pip-version-check --require-hashes --only-binary :all: -r requirements.txt"
+      - name: Film tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+      - run: "python tests/breaks.py song:"

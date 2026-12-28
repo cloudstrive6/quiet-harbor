@@ -1,7 +1,21 @@
 #!/bin/bash
 # Plays the score.  music-render <folder with music/, id>
+# With a singer (music/voice/), two listeners must still understand every line in the finished sound: a lost line is first sung
+# louder, then left out. With too few lines left it stops, and the film goes on without the singer.
 set -euo pipefail
-cd "$1"; id=$(cat id); mkdir -p r
+cd "$1"; id=$(cat id); mkdir -p r; song=${SONG_ROOT:-/opt/song}
+if [ -f music/voice/voice.json ]; then
+  good=no
+  for try in 1 2 3; do
+    ( cd music; "$PP_PY" compose.py render "videos/$id.json" --out out --no-catalogue ) || { echo "the singer's score did not play"; exit 1; }
+    cp "music/out/$id/provenance.json" music/report.json
+    "$song/venv/bin/python" -I "$song/singer.py" mix "music/out/$id/${id}_with_effects.wav" music || { echo "the listeners broke"; exit 1; }
+    rc=0; "$PP_PY" "$song/again.py" "music/videos/$id.json" "$try" music/heard.json || rc=$?
+    if [ "$rc" = 0 ]; then good=yes; break; fi
+    [ "$rc" = 10 ] || exit 1
+  done
+  [ "$good" = yes ] || { echo "the singer cannot be understood"; exit 1; }
+fi
 ( cd music
   "$PP_PY" compose.py render "videos/$id.json" --out out
   mv "out/$id/${id}_with_effects.wav" ../r/mix.wav; mv "out/$id/provenance.json" ../r/report.json; mv catalogue.json ../r/ )

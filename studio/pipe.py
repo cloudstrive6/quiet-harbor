@@ -9,6 +9,10 @@ State of each film: work/<num>/state.json. Steps:
 Every run resumes the oldest open film from its last finished step. A step gets two tries. A confirmed usage limit is not a
 try, but it may stop a step only PAUSES times. A low score alone never drops a film; anything unsafe, misleading, copied or
 broken always does, whatever its average. Nothing private is printed: stories, scores and reasons go to the store and the notice.
+
+Some films have a singer (slot() says when, the writer says whether). Between `written` and the build, the sing job makes a take with open
+models inside the walls, and the voice job checks and keeps it. A song never holds a film: whatever goes wrong with it, drop_song()
+takes it out and the film gets an instrumental score.
 """
 from __future__ import annotations
 
@@ -42,12 +46,13 @@ FIX_ROUNDS = 2          # trips back to the builder per film; the second only fo
 WRITE_ROUNDS, CRITIC_ROUNDS = 3, 2
 STAGE_CALLS = {"write": WRITE_ROUNDS + CRITIC_ROUNDS, "build": 2, "judge": 2}
 STAGE_MINUTES = {"write": 90, "build": 280, "judge": 80}
+SING_TRIES = 2          # runs that may start on one film's song; one that ends without a take drops it at once
 LEAST_MINUTES = 30      # no AI step starts with less
 CRAFT_PASS = 4.3
 PAUSE_HOURS = 3
 STALL_HOURS = 24
 NEXT = {"reserved": "write", "written": "build", "built": "render", "filmed": "judge", "judged": "decide", "ready": "queue"}
-ORDER = ["reserve", "write", "plan", "build", "accept", "render", "finish", "judge", "decide", "queue"]
+ORDER = ["reserve", "write", "plan", "voice", "build", "accept", "render", "finish", "judge", "decide", "queue"]
 FILM = ("timing.json", "scene.js", "set.js")
 SCORE_ERRORS = [
     r"^Virality Score \d+(\.\d+)? below pass \d+(\.\d+)?$",
@@ -159,7 +164,7 @@ def close(st, s):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(st.get(k))
         st.put(ar, box.pack(t))
-    row = {x: s.get(x) for x in ("num", "id", "step", "title", "truth", "object", "created", "ai_minutes", "ai_worth", "ai_calls", "approved")}
+    row = {x: s.get(x) for x in ("num", "id", "step", "title", "truth", "object", "created", "ai_minutes", "ai_worth", "ai_calls", "approved", "sung")}
     st.put_json("index.json", [x for x in st.json("index.json", []) if x["num"] != s["num"]] + [row])
     sweep(st, s)
 
@@ -204,6 +209,44 @@ def history(st, k, but=None):
     """What was already told: the films before the studio, and its own."""
     return rj(k / "history.json") + [{"title": x["title"], "truth": x["truth"], "object": x["object"]}
                                      for x in items(st) if x.get("title") and x["num"] != but]
+
+
+# ------------------------------------------------------------------ songs
+def slot(st, s):
+    """The singer this film may have, or "none": about one film in three, and never the same singer twice in a row."""
+    before = [x.get("sung") for x in items(st) if x["num"] < s["num"] and x["step"] != "skipped"]
+    if any(before[-2:]):
+        return "none"
+    last = next((x for x in reversed(before) if x), None)
+    return next(x for x in C.SINGERS if x != last)
+
+
+def drop_song(st, s, why):
+    """The film goes on without its singer. If its score was already written for the singer, only the score is made again."""
+    s.update(song="dropped", sung=None)
+    log(s, "the singer was taken out: " + why)
+    st.delete(wk(s, "wip/score.json"))
+    if s["step"] in ("written", "built"):
+        if s["step"] == "built":
+            s.update(step="written", v=s["v"] + 1, scene_done=True)
+        s["problem"] = "score: this film has no singer any more. Write an instrumental score."
+    save(st, s)
+
+
+def told_story(st, s):
+    """The story as the builder and the judges get it: a song only when there is one."""
+    story = need_json(st, wk(s, "story.json"))
+    if s.get("song") != "ready":
+        story.pop("song", None)
+    return story
+
+
+def give_voice(st, s, music):
+    """The take beside compose.py."""
+    if s.get("song") == "ready":
+        (music / "voice").mkdir(parents=True, exist_ok=True)
+        for n in ("take.wav", "voice.json"):
+            (music / "voice" / n).write_bytes(need(st, wk(s, "song/" + n)))
 
 
 # ------------------------------------------------------------------ the budget of AI calls and minutes
@@ -255,20 +298,30 @@ def give(st, s, stage, out, tmp):
     b.mkdir()
     if stage == "write":
         topics = rj(k / "topics.json")
+        s["slot"] = slot(st, s)
         wj(b / "budget.json", charge(st, s, stage))
-        wj(b / "ctx.json", {"past": history(st, k), "lessons": lessons(st, k)[-20:], "problem": s.get("problem") or "",
+        wj(b / "ctx.json", {"past": history(st, k), "lessons": lessons(st, k)[-20:], "problem": s.get("problem") or "", "slot": s["slot"],
                             "topic": topics[(s["num"] - 1) % len(topics)]})
         shutil.copyfile(k / "config.json", b / "config.json")
         for n in ("write.md", "critic.md"):
             shutil.copyfile(k / "prompts" / n, b / n)
+    elif stage == "sing":
+        song, own = need_json(st, wk(s, "story.json"))["song"], rj(k / "song/voices.json")[need_json(st, wk(s, "story.json"))["song"]["voice"]]
+        parts = lambda name: [x["words"] for x in song["lines"] if x["part"] == name]
+        wj(b / "job.json", {"singer": song["voice"], "bpm": song["bpm"], "key": song["key"], "duration": own["duration"], "lines": [x["words"] for x in song["lines"]], "verse": len(parts("verse")), "split": own["split"], "like": own["like"],
+                            "caption": own["caption"].replace("{bpm}", f"{song['bpm']:g}"), "lyrics": ["[verse]", *parts("verse"), "", "[chorus]", *parts("chorus"), "", "[outro]"],
+                            "takes": [{"name": f"t{i + 1}", "seed": own["seed"] + i} for i in range(4)]})
+        shutil.copyfile(k / "song" / f"{song['voice']}.wav", b / "reference.wav")
+        (b / "songs.json").write_bytes(st.get("songs.json") or (k / "song/songs.json").read_bytes())
     elif stage == "build":
         wj(b / "budget.json", charge(st, s, stage))
         engine(k, b)
+        give_voice(st, s, b / "music")
         (b / "music/catalogue.json").write_bytes(st.get("catalogue.json") or (k / "music/catalogue.json").read_bytes())
         copy_tree(k / "draw/videos", b / "draw/videos")             # the approved films, as examples
         for n in ("scene.md", "score.md"):
             shutil.copyfile(k / "prompts" / n, b / n)
-        (b / "story.json").write_bytes(need(st, wk(s, "story.json")))
+        wj(b / "story.json", told_story(st, s))
         (b / "id").write_text(s["id"], encoding="utf-8")
         text = []
         if s.get("notes"):
@@ -295,10 +348,11 @@ def give(st, s, stage, out, tmp):
         save(st, s)
         for part in ("film", "music"):                  # apart: the scene code and the score never share a folder
             engine(k, b / part, part)
-            (b / part / "story.json").write_bytes(need(st, wk(s, "story.json")))
+            wj(b / part / "story.json", told_story(st, s))
             (b / part / "id").write_text(s["id"], encoding="utf-8")
             (b / part / "timing.json").write_bytes(need(st, ver(s, "timing.json")))
         (b / "music/music/catalogue.json").write_bytes(st.get("catalogue.json") or (k / "music/catalogue.json").read_bytes())
+        give_voice(st, s, b / "music/music")
         (b / "music/music/videos").mkdir(exist_ok=True)
         (b / "music/music/videos" / f"{s['id']}.json").write_bytes(need(st, ver(s, "score.json")))
         for n in FILM:
@@ -309,10 +363,10 @@ def give(st, s, stage, out, tmp):
     elif stage == "judge":
         wj(b / "budget.json", charge(st, s, stage))
         box.unpack(need(st, ver(s, "look.tar")), b / "look")
-        story, tech = need_json(st, wk(s, "story.json")), need_json(st, ver(s, "technical.json"))
+        story, tech = told_story(st, s), need_json(st, ver(s, "technical.json"))
         areas = [{"area": c["id"], "name": c["name"], "anchors": c["anchors"]} for c in rj(k / "team/rubric.json")["criteria"]]     # never the weights
         wj(b / "ctx.json", {"subject": subject(st, s), "story": story, "areas": areas,
-                            **{x: tech[x] for x in ("duration", "sound", "jumps", "events", "warnings")}})
+                            "sung": tech.get("sung", []), **{x: tech[x] for x in ("duration", "sound", "jumps", "events", "warnings")}})
         for n in ("panel.md", "craft.md"):
             shutil.copyfile(k / "prompts" / n, b / n)
     box.send(b, out, stage)
@@ -477,12 +531,14 @@ def cmd_write(a, work, res):
     base = (md("write.md") + "\n\n## Start from this idea\n" + ctx["topic"] + "\nKeep its truth; the scene may become your own. If that truth "
             "is already told below, find a new one close to it.\n\n## Lessons from earlier films\n" + bullets(ctx["lessons"]) +
             "\n\n## Already told (never repeat a truth, an object or a title)\n" + bullets(f"{x['title']}: {x['truth']} Object: {x['object']}" for x in ctx["past"]) +
+            "\n\n## The song\n" + (f"A singer is free for this film: {ctx['slot']}. Use the song only if this story suits one (see `song` above); otherwise voice none."
+                                 if ctx["slot"] != "none" else "No singer for this film: voice none, key none, bpm 0, no lines.") +
             (f"\n\n## Why the last try was refused\n{ctx['problem']}" if ctx["problem"] else ""))
     note, story, critics = "", None, 0
     for n in range(WRITE_ROUNDS):
         story = agent.run("write", base + (f"\n\n## Fix this draft\nProblems:\n{note}\n\nDraft:\n{json.dumps(story, ensure_ascii=False)}" if note else ""),
                           C.STORY, timeout=1500)
-        errs = C.story_errors(story, cfg, ctx["past"])
+        errs = C.story_errors(story, cfg, ctx["past"], ctx["slot"])
         if errs:
             note = bullets(errs)
             continue
@@ -575,8 +631,10 @@ def cmd_judge(a, work, res):
     md = lambda n: (work / n).read_text(encoding="utf-8")
     key = lambda part: "\n".join(f"- image {i + 1}, tiles in reading order, seconds: {', '.join(f'{t:g}' for t in x['at'])}" for i, x in enumerate(part))
     post = json.dumps({"title": story["title"], "caption": story["caption"], "seconds": ctx["duration"]}, ensure_ascii=False)
+    voice = ("there is no voice" if not ctx["sung"] else "there is no narrator; a singer is part of the music and sings these words, as [words, first second, last second]: " +
+             json.dumps(ctx["sung"], ensure_ascii=False) + ". Judge them like words on screen: true, safe, promising nothing, and right for this story at that second")
     panel = agent.run("panel", md("panel.md") + "\n\nAreas and what 1, 3 and 5 mean:\n" + json.dumps(ctx["areas"], ensure_ascii=False) +
-                      "\n\nPicture sheets:\n" + key(idx["whole"]) + "\n\nThe post:\n" + post + "\n\nThe sound, measured (there is no voice):\n" + json.dumps(ctx["sound"]),
+                      "\n\nPicture sheets:\n" + key(idx["whole"]) + "\n\nThe post:\n" + post + f"\n\nThe sound, measured ({voice}):\n" + json.dumps(ctx["sound"]),
                       C.panel_schema([x["area"] for x in ctx["areas"]]), images=[look / x["file"] for x in idx["whole"]], timeout=1800)
     wj(res / "panel.json", panel)
     issues = [{"id": f"T{i + 1}", "issue": x} for i, x in enumerate(panel["trust_issues"])]
@@ -584,7 +642,7 @@ def cmd_judge(a, work, res):
     craft = agent.run("craft", md("craft.md") + f"\n\nThe first {len(idx['whole'])} sheets are the whole film. The next {len(idx['close'])} show each cut (last and first frame) and each contact (before, at, after). "
                       "The last ones are single frames from anywhere; something that shows for a moment only and does not belong is a fault.\n" +
                       key(every) + "\n\nThe post:\n" + post + "\n\nThe planned story:\n" + json.dumps({x: story[x] for x in ("truth", "people", "shots", "peak", "last_line", "hashtags")}, ensure_ascii=False) +
-                      "\n\nMeasured sound and the contacts it must meet, as [second, strength from 0 to 1]:\n" + json.dumps([ctx["sound"], ctx["events"]]) + "\n\nJoints that move suddenly, from a program (some are meant):\n" + json.dumps(ctx["jumps"]) +
+                      f"\n\nThe voice: {voice}." + "\n\nMeasured sound and the contacts it must meet, as [second, strength from 0 to 1]:\n" + json.dumps([ctx["sound"], ctx["events"]]) + "\n\nJoints that move suddenly, from a program (some are meant):\n" + json.dumps(ctx["jumps"]) +
                       "\n\nWarnings from the file checks:\n" + json.dumps(ctx["warnings"]) + "\n\nRaised issues to answer, each by its id:\n" + json.dumps(issues, ensure_ascii=False),
                       C.CRAFT, images=[look / x["file"] for x in every], timeout=2400)
     wj(res / "craft.json", craft)               # before the check below: a fault in it counts even if the review is not complete
@@ -597,11 +655,12 @@ def cmd_judge(a, work, res):
 # ------------------------------------------------------------------ plan and accept
 def trusted_story(st, s, k, story):
     """The rules of the studio and of the poster, on the trusted side."""
+    story = {"song": C.NO_SONG, **story}        # films written before there were songs
     agent.check(story, C.STORY)
     sys.path.insert(0, str(REPO))
     from harbor import gates
     cfg = rj(k / "config.json")
-    return C.story_errors(story, cfg, history(st, k, s["num"])) + gates.text_problems(C.meta(story), cfg["banned"])
+    return C.story_errors(story, cfg, history(st, k, s["num"]), s.get("slot", "none")) + gates.text_problems(C.meta(story), cfg["banned"])
 
 
 @trusted("plan")
@@ -618,9 +677,51 @@ def cmd_plan(a, st, s, tmp):
             raise Problem("the story does not pass the trusted checks: " + "; ".join(errs))
         st.put_json(wk(s, "story.json"), story)
         s.update(step="written", title=story["title"], truth=story["truth"], object=story["object"], problem=None)
-        log(s, "story accepted")
+        voice = story["song"]["voice"]
+        if voice != "none":
+            s.update(song="wanted", sung=voice, song_tries=0)
+        log(s, "story accepted" + (f", with a song for {voice}" if voice != "none" else ""))
         save(st, s)
     step_is(s, "written")
+    if s.get("song") == "wanted":
+        s["song_tries"] += 1
+        if s["song_tries"] > SING_TRIES:
+            drop_song(st, s, "its runs stopped before a take was kept")
+        else:
+            save(st, s)
+            try:
+                with tempfile.TemporaryDirectory() as t:
+                    give(st, s, "sing", a.out, t)
+                out_var(sing="yes")
+                return
+            except Exception as e:
+                drop_song(st, s, f"its work could not be prepared ({type(e).__name__}: {str(e)[:200]})")
+    (tmp / "g").mkdir()
+    give(st, s, "build", a.out, tmp / "g")
+
+
+@trusted("voice")
+def cmd_voice(a, st, s, tmp):
+    """Keep the take if it passes; without one, the film goes on as an instrumental."""
+    step_is(s, "written")
+    if s.get("song") == "wanted":
+        got = tmp / "got"
+        try:
+            names, _ = took(a, "sing", got, ("voice.json", "take.wav", "log.txt"), max_bytes=80 << 20)
+            if "log.txt" in names:
+                st.put(wk(s, "song/log.txt"), (got / "log.txt").read_bytes()[-200_000:])
+            if not {"voice.json", "take.wav"} <= set(names):
+                raise Problem("no take passed its checks")
+            wav = (got / "take.wav").read_bytes()
+            voice, tune = C.take(C.json_file(got / "voice.json"), C.wav_seconds(wav), need_json(st, wk(s, "story.json"))["song"])
+            st.put(wk(s, "song/take.wav"), wav)
+            st.put_json(wk(s, "song/voice.json"), voice)
+            st.put_json(wk(s, "song/tune.json"), tune)
+            s["song"] = "ready"
+            log(s, f"a take with {len(voice['lines'])} good lines was kept")
+            save(st, s)
+        except (Problem, C.Bad, box.BadBox, OSError, ValueError, KeyError, TypeError) as e:
+            drop_song(st, s, str(e)[:300])
     (tmp / "g").mkdir()
     give(st, s, "build", a.out, tmp / "g")
 
@@ -643,6 +744,10 @@ def cmd_accept(a, st, s, tmp):
             raise Problem("the builder did not finish: " + str(status.get("reason", ""))[:900])
         files = C.film_files(got, need_json(st, wk(s, "story.json")))
         score = C.score(C.json_file(got / "score.json"), json.loads(files["timing.json"]), s["id"])
+        if s.get("song") == "ready":
+            C.sung_lines(score, need_json(st, wk(s, "song/voice.json")))
+        elif "voice" in score:
+            raise C.Bad("score.json: this film has no singer")
         for n, b in files.items():
             st.put(ver(s, n), b)
         st.put_json(ver(s, "score.json"), score)
@@ -760,6 +865,7 @@ def cmd_finish(a, st, s, tmp):
         close = [n for c in cuts[1:-1] for n in (f(c) - 1, f(c))] + [f(x["t"] + d) for x in t["events"] if x["level"] >= .3 for d in (-.12, 0, .12)]
         wj(look / "index.json", {"whole": grid(final, whole, look / "whole"), "close": grid(final, close, look / "close"), "extra": grid(final, extra, look / "extra")})
         rep = C.json_file(got / "report.json")
+        sung = C.sung_report(rep, need_json(st, wk(s, "song/voice.json")), t["duration"]) if s.get("song") == "ready" else []
         known = set(re.findall(r"[a-z][a-z0-9_]{1,30}", " ".join(p.read_text(encoding="utf-8", errors="replace") for p in (k / "music").rglob("*") if p.suffix in (".py", ".md"))))
         film = final.read_bytes()
         st.put(ver(s, "final.mp4"), film)
@@ -769,7 +875,7 @@ def cmd_finish(a, st, s, tmp):
         st.put_json(ver(s, "technical.json"), {
             "sha256": sha(film), "duration": t["duration"], "jumps": C.jumps(read("jumps.txt")), "events": [[x["t"], x["level"]] for x in t["events"]],
             "warnings": [str(x) for x in g["warnings"]][:20],
-            "sound": {**{x: g.get(x) for x in ("lufs_hook_3s", "lufs_whole", "sound_start")}, "turn": t["turn"], **C.sound_report(rep, known)}})
+            "sound": {**{x: g.get(x) for x in ("lufs_hook_3s", "lufs_whole", "sound_start")}, "turn": t["turn"], **C.sound_report(rep, known)}, "sung": sung})
         st.put_json(ver(s, "tune.json"), C.tune(C.json_file(got / "catalogue.json", 8 << 20), s["id"]))
         s["step"] = "filmed"
         log(s, f"version {s['v']} finished")
@@ -858,7 +964,7 @@ def cmd_decide(a, st, s, tmp):
         use_best(st, s)
         return 0
     if points < CRAFT_PASS and not s["fix_rounds"] and can_mend(s):
-        s["best"] = {"v": s["v"], "craft": points}
+        s["best"] = {"v": s["v"], "craft": points, "song": s.get("song"), "sung": s.get("sung")}
         back_to_build(st, s, low + wishes)
         return 0
     approve(st, s, k, panel, points, low, tmp)
@@ -867,7 +973,8 @@ def cmd_decide(a, st, s, tmp):
 
 def use_best(st, s):
     """The fix round did not make it better: go back to the version that only had a low score, with its own verdict."""
-    s.update(step="judged", v=s.pop("best")["v"], problem=None, notes=None, fix_rounds=FIX_ROUNDS)
+    b = s.pop("best")
+    s.update(step="judged", v=b["v"], song=b.get("song"), sung=b.get("sung"), problem=None, notes=None, fix_rounds=FIX_ROUNDS)
     log(s, "the earlier version is used")
     save(st, s)
 
@@ -881,6 +988,10 @@ def approve(st, s, k, panel, points, low, tmp):
     s["step"] = "ready"
     rows = st.json("catalogue.json") or rj(k / "music/catalogue.json")
     st.put_json("catalogue.json", [r for r in rows if r["id"] != s["id"]] + [need_json(st, ver(s, "tune.json"))])       # from now on no other film may have this tune
+    if s.get("song") == "ready":                # and no other song this sung tune
+        songs = st.json("songs.json") or rj(k / "song/songs.json")
+        songs[s["id"]] = need_json(st, wk(s, "song/tune.json"))
+        st.put_json("songs.json", songs)
     log(s, f"approved, craft {points}, {row['result']} {row.get('vscore')}")
     save(st, s)
 
@@ -1028,6 +1139,12 @@ def cmd_fail(a):
     n = s["attempts"][k] = s["attempts"].get(k, 0) + 1
     log(s, f"failed at {stage} ({n} of {ATTEMPTS}): {why}")
     told = ""
+    # the song goes before the film does: when the sound broke, or at the last try
+    if s.get("song") in ("wanted", "ready") and s["step"] in ("written", "built") and stage in ("build", "render") and result == "failed" and affords(s, "build") and \
+            (n >= ATTEMPTS or s["song"] == "ready" and re.search(r"score-check does not pass|score\.json|the singer|the listeners", why)):
+        s["attempts"][k] = n - 1 if n >= ATTEMPTS else n        # one more try, without it
+        drop_song(st, s, why)
+        return 0
     if result == "blocked" or n >= ATTEMPTS:
         # a film with only a low score may still go out when its fix round comes to nothing, unless a judge has said no since
         if s.get("best") and (stage in ("build", "render") or stage == "judge" and not nos):

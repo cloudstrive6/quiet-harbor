@@ -2,14 +2,16 @@
 the data is ever executed by this file.
 
   checks.py film  <story.json> <film folder> <findings.txt> <words.json>     the builder's own look at the film rules
-  checks.py score <timing.json> <score.json> <id>                            the composer's own look at the score rules
+  checks.py score <timing.json> <score.json> <id> [<when.json> <voice.json>] the composer's own look at the score rules
 The program runs the same rules again on what comes out."""
 from __future__ import annotations
 
+import io
 import json
 import math
 import re
 import sys
+import wave
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -67,6 +69,16 @@ def _pick(*v):
     return {"type": "string", "enum": list(v)}
 
 
+# The two singers the owner approved, with the keys and tempos near the ones they were approved in. Another singer is not ours to add.
+SINGERS = {"low_male": {"keys": ("E Minor", "F Minor", "F# Minor", "G Minor"), "bpm": (78, 88)},
+           "duet": {"keys": ("C Major", "D Major", "E Major", "F Major"), "bpm": (86, 96)}}
+SONG = _obj(voice=_pick("none", *SINGERS), why=_s(5, 400), key=_pick("none", *sorted({k for x in SINGERS.values() for k in x["keys"]})), bpm=_n(0, 120),
+            lines=_arr(_obj(part=_pick("verse", "chorus"), words=_s(5, 48)), 0, 7))
+NO_SONG = {"voice": "none", "why": "instrumental", "key": "none", "bpm": 0, "lines": []}
+SUNG_WORDS = 40                 # on screen, at most, in a film with a singer
+FREE = 8.0                      # seconds after the turn with no title or bubble to read, at least, for a singer
+OVER = .6                       # a sung line may run this long into words that are new on screen
+
 STORY = _obj(
     title=_s(8, 70), truth=_s(8, 200), stake=_s(8, 300), object=_s(5, 400), harm_check=_s(10, 600),
     people=_arr(_obj(id=_s(1, 20), who=_s(3, 200), look=_s(3, 400)), 1, 5),
@@ -74,7 +86,7 @@ STORY = _obj(
     duration=_n(*LENGTH), turn=_n(8, 34),
     shots=_arr(_obj(name=_s(1, 30), t=_n(0, 38), picture=_s(20, 900),
                     text=_arr(_obj(kind=_pick("title", "bubble", "label"), words=_s(1, 60), red=_s(0, 24)), 0, 4)), *SHOTS),
-    music=_s(20, 700), caption=_s(80, 900), hashtags=_arr(_s(3, 30), 3, 5))
+    music=_s(20, 700), song=SONG, caption=_s(80, 900), hashtags=_arr(_s(3, 30), 3, 5))
 
 CRITIC = _obj(
     clear=_n(1, 5), stake=_n(1, 5), feeling=_n(1, 5), new=_n(1, 5), drawable=_n(1, 5), safe={"type": "boolean"}, honest={"type": "boolean"},
@@ -128,7 +140,48 @@ def close(a, b):
     return a == b or SequenceMatcher(None, a, b, autojunk=False).ratio() > .8
 
 
-def story_errors(p, cfg, past):
+def syllables(line):
+    """About how many: groups of vowels, without a silent e at the end."""
+    return sum(max(1, len(re.findall(r"[aeiouy]+", re.sub(r"(?<=[a-z][^aeiouyl])e$|(?<=[^aeiou]r)e$", "", w)))) for w in words(line))
+
+
+def reading(n):
+    """Seconds somebody needs for n new words on screen."""
+    return min(2.0, .4 + .25 * n)
+
+
+def song_errors(p, cfg, slot):
+    """slot: the singer this film may have, or "none"."""
+    g = p["song"]
+    if g["voice"] == "none":
+        return ["song: voice none has no lines"] if g["lines"] else []
+    if g["voice"] != slot:
+        return ["song: no singer for this film; set voice none, key none, bpm 0 and no lines" if slot == "none" else f"song: the singer for this film is {slot}, or none"]
+    e, own, L = [], SINGERS[slot], g["lines"]
+    if g["key"] not in own["keys"] or not own["bpm"][0] <= g["bpm"] <= own["bpm"][1]:
+        e.append(f"song: {slot} sings in {', '.join(own['keys'])}, at {own['bpm'][0]} to {own['bpm'][1]} bpm")
+    parts = [x["part"] for x in L]
+    if not 5 <= len(L) <= 7 or parts != sorted(parts, reverse=True) or set(parts) != {"verse", "chorus"}:
+        e.append("song: 5 to 7 lines, first the verse, then the chorus")
+    if len({" ".join(words(x["words"])) for x in L}) < 4:
+        e.append("song: at least 4 different lines")
+    for x in L:
+        w = x["words"]
+        if not re.fullmatch(r"[A-Za-z][A-Za-z', ]*", w):
+            e.append(f'song: only letters, commas and apostrophes in "{w}"')
+        if not 4 <= syllables(w) <= 8:
+            e.append(f'song: "{w}" needs 5 to 7 syllables')
+        e += [f'drop "{b}" from the song' for b in cfg["banned"] if re.search(r"(?<!\w)" + re.escape(b.lower()) + r"(?!\w)", w.lower())]
+    shown = [(s["t"], len(words(x["words"]))) for s in p["shots"] for x in s["text"] if x["kind"] != "label"]
+    if sum(n for _, n in shown) > SUNG_WORDS:
+        e.append(f"song: a sung film has at most {SUNG_WORDS} words in titles and bubbles")
+    free = p["duration"] - .6 - p["turn"] - sum(reading(n) for t, n in shown if t >= p["turn"])
+    if free < FREE:
+        e.append(f"song: only {max(0, free):.1f} s after the turn have nothing to read; a singer needs {FREE:g}. Take words off the screen or leave the song out")
+    return e
+
+
+def story_errors(p, cfg, past, slot="none"):
     """Every rule the story breaks, in words the writer can act on. past: [{"title", "truth", "object"}]."""
     e = copy_errors(p["title"], p["caption"], p["hashtags"], cfg)
     shots, names = p["shots"], [x["name"] for x in p["shots"]]
@@ -156,6 +209,7 @@ def story_errors(p, cfg, past):
         e.append("the last line must be on screen, word for word, in one of the last two shots")
     if sum(len(words(x["words"])) for x in text) > 60:
         e.append("more than 60 words on screen; cut")
+    e += song_errors(p, cfg, slot)
     for q in past:
         if close(p["title"], q["title"]) or close(p["truth"], q["truth"]) or (q.get("object") and close(p["object"], q["object"])):
             e.append(f'too close to an earlier video: "{q["title"]}"')
@@ -260,6 +314,77 @@ def screen_words(shown, story):
 
 
 # ------------------------------------------------------------------ the score
+def wav_seconds(b):
+    """Length of a plain 16 bit WAV file, read from its own header; anything else is refused."""
+    try:
+        with wave.open(io.BytesIO(b)) as w:
+            n, sr = w.getnframes(), w.getframerate()
+            ok = w.getsampwidth() == 2 and w.getnchannels() in (1, 2) and sr in (44100, 48000) and w.getcomptype() == "NONE" and \
+                len(w.readframes(n)) == n * w.getnchannels() * 2
+    except (wave.Error, EOFError, ValueError):
+        ok = False
+    if not ok:
+        raise Bad("the take is no plain 16 bit WAV file")
+    return n / sr
+
+
+PITCH = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B")
+
+
+def take(v, seconds, song):
+    """What the singing step says about its take: numbers only. The words are the story's own, never the ones it sends back."""
+    if not isinstance(v, dict) or v.get("singer") != song["voice"] or not _num(v.get("bpm"), song["bpm"] * .96, song["bpm"] * 1.04) or not 5 < seconds < 60:
+        raise Bad("voice.json: the singer, the tempo or the length is not the one asked for")
+    rows = v.get("lines")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= len(song["lines"]):
+        raise Bad("voice.json: its lines are not the song's")
+    out, last = [], 0
+    for x in rows:
+        if not isinstance(x, dict) or not isinstance(x.get("n"), int) or isinstance(x["n"], bool) or not last < x["n"] <= len(song["lines"]) or \
+                any(not _num(x.get(k), 0, seconds + .01) for k in ("from", "start", "end", "to")) or not x["from"] <= x["start"] < x["end"] <= x["to"] or \
+                not .5 <= x["end"] - x["start"] <= 8 or x["start"] - x["from"] > .5 or x["to"] - x["end"] > .8:
+            raise Bad("voice.json: a line is wrong")
+        notes = x.get("notes")
+        if not isinstance(notes, list) or len(notes) > 40 or any(not isinstance(q, list) or len(q) != 3 or not _num(q[0], 0, 9) or not _num(q[1], 24, 100) or not _num(q[2], 0, 9) for q in notes):
+            raise Bad("voice.json: the notes of a line are wrong")
+        last = x["n"]
+        out.append({"n": x["n"], "words": song["lines"][x["n"] - 1]["words"], **{k: round(float(x[k]), 3) for k in ("from", "start", "end", "to")},
+                    "notes": [[round(float(a), 2), PITCH[int(m) % 12] + str(int(m) // 12 - 1), round(float(d), 2)] for a, m, d in notes]})
+    if len(out) < 4:
+        raise Bad("voice.json: fewer than 4 lines can be used")
+    steps, gaps = v.get("steps"), v.get("gaps")
+    if not all(isinstance(q, list) and len(q) <= 400 and all(_num(y, -60, 60) for y in q) for q in (steps, gaps)) or len(steps) != len(gaps):
+        raise Bad("voice.json: the sung tune is wrong")
+    return {"singer": song["voice"], "bpm": round(float(v["bpm"]), 4), "key": song["key"], "lines": out}, {"steps": [int(y) for y in steps], "gaps": gaps}
+
+
+def over_words(sung, when):
+    """Sung lines that somebody would have to read against. sung: [(n, start, end)], when: [[words, first second, last second]]."""
+    out = []
+    for n, a, b in sung:
+        for text, u, v in when:
+            both = min(b, v, u + reading(len(words(text)))) - max(a, u)
+            if both > OVER:
+                out.append(f'line {n} ({a:.1f} to {b:.1f} s) is sung over "{text}", new on screen at {u:.1f} s: move or drop the line')
+    return out
+
+
+def sung_lines(s, v):
+    """[(n, first word, last word)] in seconds, from the score's beats and the take's own times."""
+    def at(beat):
+        t, rows = float(s.get("first_beat_s", 0)), s["tempo"]
+        for i, (b, bpm) in enumerate(rows):
+            e = rows[i + 1][0] if i + 1 < len(rows) else 1e9
+            if beat <= e:
+                return t + (beat - b) * 60 / bpm
+            t += (e - b) * 60 / bpm
+    long = {x["n"]: x["end"] - x["start"] for x in v["lines"]}
+    try:
+        return [(int(n), at(b), at(b) + long[int(n)]) for n, b in s["voice"]["lines"]]
+    except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError):
+        raise Bad('score.json: "voice" needs "lines": [[line number, beat], ...] with lines of voice.json') from None
+
+
 def score(s, t, iid):
     """The score must belong to this film: its length, its turn and a sound for each clear contact."""
     if not isinstance(s, dict) or s.get("id") != iid:
@@ -295,6 +420,15 @@ def sound_report(rep, known):
     ok = lambda v: isinstance(v, bool) or _num(v, -1e6, 1e6)
     return {"gates": {n: v["value"] for n, v in part("gates").items() if n in known and isinstance(v, dict) and ok(v.get("value"))},
             "players": [n for n in part("instruments") if n in known][:20]}
+
+
+def sung_report(rep, voice, end):
+    """[words, first second, last second] of every line that is in the finished music: times from the render, words from the story."""
+    own, rows = {x["n"]: x["words"] for x in voice["lines"]}, rep.get("sung") if isinstance(rep, dict) else None
+    if not isinstance(rows, list) or not 4 <= len(rows) <= 20 or any(not isinstance(x, dict) or x.get("n") not in own or not _num(x.get("start"), 0, end) or
+                                                                     not _num(x.get("end"), x["start"], end) for x in rows):
+        raise Bad("the render does not say what the singer sings")
+    return [[own[x["n"]], round(x["start"], 1), round(x["end"], 1)] for x in rows]
 
 
 # ------------------------------------------------------------------ the verdict
@@ -341,8 +475,8 @@ def main(a):
             film_files(folder, story)
             bad = movement(Path(a[3]).read_text(encoding="utf-8", errors="replace")) + screen_words(json_file(a[4]), story)
         else:
-            score(json_file(a[2]), json_file(a[1]), a[3])
-            bad = []
+            s = score(json_file(a[2]), json_file(a[1]), a[3])
+            bad = over_words(sung_lines(s, json_file(a[5])), json_file(a[4])) if len(a) > 5 else []
     except (Bad, OSError) as e:
         bad = [str(e)]
     for x in bad:

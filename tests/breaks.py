@@ -79,6 +79,33 @@ BREAKS = [
 ]
 
 
+PIPE, CHECKS, STUDIO = "studio/pipe.py", "studio/checks.py", ".github/workflows/studio.yml"
+BREAKS += [
+    ("song: a singer in every second film", PIPE, "if any(before[-2:]):", "if any(before[-1:]):"),
+    ("song: a voice in a film without a singer", PIPE, 'elif "voice" in score:', "elif False:"),
+    ("song: a score may forget the singer", PIPE, 'C.sung_lines(score, need_json(st, wk(s, "song/voice.json")))', "pass"),
+    ("song: kept when the sound breaks", PIPE, 'n >= ATTEMPTS or s["song"] == "ready" and', "n >= ATTEMPTS or False and"),
+    ("song: kept at the last try", PIPE, '(n >= ATTEMPTS or s["song"] == "ready"', '(s["song"] == "ready"'),
+    ("song: the sung tune is forgotten", PIPE, 'songs[s["id"]] = need_json(', "_ = need_json("),
+    ("song: the render need not say what is sung", PIPE, 't["duration"]) if s.get("song") == "ready" else []', 't["duration"]) if False else []'),
+    ("song: the judges are not told", PIPE, '"there is no voice" if not ctx["sung"] else', '"there is no voice" if True else'),
+    ("song: any singer at any time", CHECKS, '    if g["voice"] != slot:', "    if False:"),
+    ("song: no room needed", CHECKS, "    if free < FREE:", "    if False:"),
+    ("song: words from the take", CHECKS, 'song["lines"][x["n"] - 1]["words"], **{k', 'x.get("words", ""), **{k'),
+    ("song: two good lines are enough", CHECKS, "    if len(out) < 4:", "    if len(out) < 2:"),
+    ("song: any notes", CHECKS, "not _num(q[1], 24, 100)", "False"),
+    ("song: sung over new words", CHECKS, "            if both > OVER:", "            if both > 9:"),
+    ("song: report of lines nobody wrote", CHECKS, 'x.get("n") not in own or ', ""),
+    ("song: the wrong line is dropped", "studio/song/again.py", "if i not in lost", "if x[0] not in lost"),
+    ("song: a lost line is played again and again", "studio/song/again.py", "if turn == 1:", "if True:"),
+    ("song: the singing job gets the main key", STUDIO, "      - name: Walls\n        run: bash studio/sandbox.sh setup\n      - name: Open the bundle\n        env:\n          BOX_KEY: ${{ secrets.BOX_KEY }}\n        run: /usr/bin/python3 -I studio/box.py open --stage sing",
+     "      - name: Walls\n        run: bash studio/sandbox.sh setup\n      - name: Open the bundle\n        env:\n          STATE_KEY: ${{ secrets.STATE_KEY }}\n          BOX_KEY: ${{ secrets.BOX_KEY }}\n        run: /usr/bin/python3 -I studio/box.py open --stage sing"),
+    ("song: a broken singer stops the film", STUDIO, "    timeout-minutes: 75\n    continue-on-error: true\n", "    timeout-minutes: 75\n"),
+    ("song: a crash of the voice job is not noticed", STUDIO, "    needs: [reserve, write, plan, voice, build, accept, render, finish, judge, decide, queue]\n    if: ${{ always() && needs.reserve",
+     "    needs: [reserve, write, plan, build, accept, render, finish, judge, decide, queue]\n    if: ${{ always() && needs.reserve"),
+]
+
+
 def one(b):
     name, file, old, new = b
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
@@ -89,7 +116,7 @@ def one(b):
             return name, "DOES NOT FIT"
         (d / file).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
         # the slow tests with real video files only matter for the file gates
-        parts = [("test_parts.py", ["Media"])] if file == "harbor/gates.py" else [
+        parts = [("test_parts.py", ["Media"])] if file == "harbor/gates.py" else [("test_songs.py", ["Words", "Take", "Ears", "Jobs"]), ("test_songs.py", ["Way"])] if name.startswith("song:") else [
             ("test_parts.py", ["Privacy", "Workflow"]), ("test_publisher.py", ["Lost", "Rules", "Items"]), ("test_publisher.py", [])]        # quick ones first
         for part, names in parts:
             only = [x for n in names for x in ("-k", n)]

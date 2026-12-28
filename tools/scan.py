@@ -39,6 +39,7 @@ def scan(root: Path, rules: dict) -> list[tuple[str, str]]:
     hits = []
 
     def look(where, text):
+        text = text.replace("kiwisolver==", "")      # a package's name in a list of pins, not a hint about anybody
         for name, rx in rules.items():
             if re.search(rx, text, re.I if name.startswith("word") else 0):
                 hits.append((name, where))
