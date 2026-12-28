@@ -10,7 +10,7 @@ jobs:
     permissions: { contents: write }   # GitHub lists drafts only to a token that may write
     strategy:
       fail-fast: false
-      matrix: { part: [c], copy: [1, 2, 3] }
+      matrix: { part: [e, f, g], copy: [1] }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -37,8 +37,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -m 0700 /box/w
-          gh release download kit-bench --repo "$GITHUB_REPOSITORY" --pattern song-bench.box --dir "$RUNNER_TEMP"
-          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.unpack(box.unseal(open('$RUNNER_TEMP/song-bench.box','rb').read(),box.state_key(),'bench'),'/box/w')"
+          gh release download kit-bench --repo "$GITHUB_REPOSITORY" --pattern tempo-bench.box --dir "$RUNNER_TEMP"
+          /usr/bin/python3 -c "import sys;sys.path.insert(0,'studio');import box;box.unpack(box.unseal(open('$RUNNER_TEMP/tempo-bench.box','rb').read(),box.state_key(),'bench'),'/box/w')"
           bash studio/sandbox.sh lend "/box/w/${{ matrix.part }}"
           chmod 0711 /box/w
       - name: Work
@@ -48,7 +48,7 @@ jobs:
           else
             bash studio/sandbox.sh run "$w" cat /proc/self/cgroup
             sudo systemd-run --quiet --scope -p MemoryMax=13G -p CPUWeight=20 -p IOWeight=20 --uid="$(id -u)" --gid="$(id -g)" \
-            env PATH="$PATH" pythonLocation="${pythonLocation:-}" PP_BOX_SECONDS=3000 bash studio/sandbox.sh run "$w" bash -c 'cat /proc/self/cgroup; exec bash /opt/song/make.sh "$1"' x "$w" 2>&1 | tee "$RUNNER_TEMP/log.txt" | grep --line-buffered -E '^\{"(did|take)|^0::|broke' || true
+            env PATH="$PATH" pythonLocation="${pythonLocation:-}" PP_BOX_SECONDS=3000 bash studio/sandbox.sh run "$w" bash -c 'cat /proc/self/cgroup; export SONG_ALL=1; exec bash /opt/song/make.sh "$1"' x "$w" 2>&1 | tee "$RUNNER_TEMP/log.txt" | grep --line-buffered -E '^\{"(did|take)|^0::|broke' || true
           fi
           echo "exit $rc after $(( $(date +%s) - start )) s"
           grep -E '^\{"(did|take)|Error|broke|understood|did not play' "$RUNNER_TEMP/log.txt" | tail -60 || true
