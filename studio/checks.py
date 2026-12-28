@@ -79,17 +79,21 @@ SUNG_WORDS = 40                 # on screen, at most, in a film with a singer
 FREE = 8.0                      # seconds after the turn with no title or bubble to read, at least, for a singer
 OVER = .6                       # a sung line may run this long into words that are new on screen
 
+# How a story opens and closes: a hook in the first three shots, one open question, a reminder of it on the way, the answer at the end
+HOOK_BY = 4.5                   # the third shot has started by this second
+HOOK = _obj(frame=_pick("reversal", "myth", "break", "high_fall"), question=_s(12, 160), anchor=_s(3, 160), tease=_s(1, 30), answer=_s(1, 30), sound=_s(5, 240))
+
 STORY = _obj(
     title=_s(8, 70), truth=_s(8, 200), stake=_s(8, 300), object=_s(5, 400), harm_check=_s(10, 600),
     people=_arr(_obj(id=_s(1, 20), who=_s(3, 200), look=_s(3, 400)), 1, 5),
     place=_s(5, 600), first_second=_s(10, 500), peak=_s(10, 400), last_line=_s(8, 80),
-    duration=_n(*LENGTH), turn=_n(8, 34),
+    hook=HOOK, duration=_n(*LENGTH), turn=_n(8, 34),
     shots=_arr(_obj(name=_s(1, 30), t=_n(0, 38), picture=_s(20, 900),
                     text=_arr(_obj(kind=_pick("title", "bubble", "label"), words=_s(1, 60), red=_s(0, 24)), 0, 4)), *SHOTS),
     music=_s(20, 700), song=SONG, caption=_s(80, 900), hashtags=_arr(_s(3, 30), 3, 5))
 
 CRITIC = _obj(
-    clear=_n(1, 5), stake=_n(1, 5), feeling=_n(1, 5), new=_n(1, 5), drawable=_n(1, 5), safe={"type": "boolean"}, honest={"type": "boolean"},
+    hook=_n(1, 5), clear=_n(1, 5), stake=_n(1, 5), feeling=_n(1, 5), new=_n(1, 5), drawable=_n(1, 5), safe={"type": "boolean"}, honest={"type": "boolean"},
     could_be_read_as=_arr(_s(5, 400), 0, 6), must_change=_arr(_s(10, 600), 0, 8), why=_s(20, 1500))
 
 GATES = ("true_to_life", "safe", "not_misleading", "not_copied")        # each judge's own yes or no; a single no blocks
@@ -181,6 +185,22 @@ def song_errors(p, cfg, slot):
     return e
 
 
+def hook_errors(p):
+    """The opening, its question and its answer, as far as a program can see them."""
+    h, at, e = p["hook"], {x["name"]: (i, x["t"]) for i, x in enumerate(p["shots"])}, []
+    if p["shots"][2]["t"] > HOOK_BY:
+        e.append(f"the first three shots are the hook (the strongest picture, the puzzle, the stake): the third one starts by second {HOOK_BY:g}")
+    if not h["question"].strip().endswith("?"):
+        e.append("hook: `question` is one question that ends with a question mark")
+    i, t = at.get(h["tease"], (0, 0))
+    if i < 3 or t >= p["turn"]:
+        e.append("hook: `tease` is the name of a shot after the first three and before the turn")
+    i, t = at.get(h["answer"], (0, 0))
+    if i < len(at) - 3 or t < p["turn"]:
+        e.append("hook: `answer` is the name of one of the last three shots, at or after the turn; nothing new follows the answer")
+    return e
+
+
 def story_errors(p, cfg, past, slot="none"):
     """Every rule the story breaks, in words the writer can act on. past: [{"title", "truth", "object"}]."""
     e = copy_errors(p["title"], p["caption"], p["hashtags"], cfg)
@@ -209,7 +229,7 @@ def story_errors(p, cfg, past, slot="none"):
         e.append("the last line must be on screen, word for word, in one of the last two shots")
     if sum(len(words(x["words"])) for x in text) > 60:
         e.append("more than 60 words on screen; cut")
-    e += song_errors(p, cfg, slot)
+    e += song_errors(p, cfg, slot) + (hook_errors(p) if "hook" in p else [])       # the form asks every new story for one
     for q in past:
         if close(p["title"], q["title"]) or close(p["truth"], q["truth"]) or (q.get("object") and close(p["object"], q["object"])):
             e.append(f'too close to an earlier video: "{q["title"]}"')

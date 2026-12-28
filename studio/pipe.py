@@ -662,7 +662,8 @@ def cmd_judge(a, work, res):
 def trusted_story(st, s, k, story):
     """The rules of the studio and of the poster, on the trusted side."""
     story = {"song": C.NO_SONG, **story}        # films written before there were songs
-    agent.check(story, C.STORY)
+    old = s["step"] != "reserved" and "hook" not in story      # a story accepted before hooks were asked for
+    agent.check(story, {**C.STORY, "required": [x for x in C.STORY["required"] if x != "hook"]} if old else C.STORY)
     sys.path.insert(0, str(REPO))
     from harbor import gates
     cfg = rj(k / "config.json")

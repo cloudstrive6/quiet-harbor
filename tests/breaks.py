@@ -103,6 +103,8 @@ BREAKS += [
     ("song: a try of the film is used up", PIPE, 's["attempts"][k] = n - 1  ', 's["attempts"][k] = n  '),
     ("song: the singing job gets the main key", STUDIO, "      - name: Walls\n        run: bash studio/sandbox.sh setup\n      - name: Open the bundle\n        env:\n          BOX_KEY: ${{ secrets.BOX_KEY }}\n        run: /usr/bin/python3 -I studio/box.py open --stage sing",
      "      - name: Walls\n        run: bash studio/sandbox.sh setup\n      - name: Open the bundle\n        env:\n          STATE_KEY: ${{ secrets.STATE_KEY }}\n          BOX_KEY: ${{ secrets.BOX_KEY }}\n        run: /usr/bin/python3 -I studio/box.py open --stage sing"),
+    ("song: a new story may leave out its hook", PIPE, 'old = s["step"] != "reserved" and "hook" not in story', 'old = "hook" not in story'),
+    ("song: a late hook", CHECKS, 'if p["shots"][2]["t"] > HOOK_BY:', "if False:"),
     ("song: a lost machine costs the song", PIPE, "for n in range(1, SINGERS + 1):", "for n in range(1, SINGERS):"),
     ("song: the shorter take is kept", PIPE, 'len(voice["lines"]) > len(best[1]["lines"])', 'len(voice["lines"]) < len(best[1]["lines"])'),
     ("song: a broken singer stops the film", STUDIO, "    timeout-minutes: 75\n    continue-on-error: true\n", "    timeout-minutes: 75\n"),

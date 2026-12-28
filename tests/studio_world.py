@@ -15,13 +15,14 @@ STORY = {
     "object": "A small brass key that opens the wrong door first", "harm_check": "The key is held flat, so it cannot read as a knife.",
     "people": [{"id": "ana", "who": "a shop worker", "look": "short coat, bun, gold scarf"}, {"id": "leo", "who": "her brother", "look": "tall, cap"}],
     "place": "A dark street with one lamp", "first_second": "She runs to a shop door as its light goes out.", "peak": "The door opens and her brother laughs.",
-    "last_line": "Try the key you have.", "duration": 30, "turn": 18,
+    "last_line": "Try the key you have.", "hook": {"frame": "break", "question": "Why does she keep a key that never fits?", "anchor": "the brass key", "tease": "street", "answer": "open", "sound": "the shutter slams"},
+    "duration": 30, "turn": 18,
     "shots": [{"name": n, "t": t, "picture": "Ana runs along the dark street to the door.", "text": x} for n, t, x in (
-        ("run", 0, [{"kind": "title", "words": "LAST NIGHT TO OPEN", "red": "LAST"}]), ("door", 4, []), ("keys", 8, [{"kind": "bubble", "words": "It never fits.", "red": ""}]),
+        ("run", 0, [{"kind": "title", "words": "LAST NIGHT TO OPEN", "red": "LAST"}]), ("door", 2, []), ("keys", 4, [{"kind": "bubble", "words": "It never fits.", "red": ""}]),
         ("street", 13, []), ("turn", 18, []), ("open", 23, []), ("end", 27, [{"kind": "title", "words": "TRY THE KEY YOU HAVE.", "red": "KEY"}]))],
     "music": "A plucked line that never lands, until the door opens.", "song": {"voice": "none", "why": "The key says it all.", "key": "none", "bpm": 0, "lines": []}, "caption": "She had one key and one night.\n\nShe almost went home without trying it.\n\nTry one small thing today.\n\nWhat is in your pocket?",
     "hashtags": ["#mindset", "#start", "#courage", "#selfgrowth", "#habits"]}
-CRITIC = {"clear": 4, "stake": 4, "feeling": 4, "new": 4, "drawable": 4, "safe": True, "honest": True, "could_be_read_as": [], "must_change": [], "why": "It is clear and it can be drawn as it stands."}
+CRITIC = {"hook": 4, "clear": 4, "stake": 4, "feeling": 4, "new": 4, "drawable": 4, "safe": True, "honest": True, "could_be_read_as": [], "must_change": [], "why": "It is clear and it can be drawn as it stands."}
 TIMING = {"duration": 30, "files": [], "turn": 18, "cover": 1.0, "shots": [{"name": x["name"], "t": x["t"]} for x in STORY["shots"]],
           "beats": [{"name": f"b{i}", "t": i * 5, "emotion": "tense", "energy": .5} for i in range(5)],
           "events": [{"name": f"e{i}", "t": 2 + i * 6, "sound": "step", "level": .5} for i in range(4)]}

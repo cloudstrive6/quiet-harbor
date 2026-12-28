@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "studio"), str(ROOT / "studio/song"), str(ROOT / "tests"), str(ROOT)]
 import box  # noqa: E402
+import agent  # noqa: E402
 import checks as C  # noqa: E402
 import pipe  # noqa: E402
 import singer  # noqa: E402
@@ -32,6 +33,24 @@ def sung_story(voice="low_male", **kw):
 
 
 class Words(unittest.TestCase):
+    def test_the_hook_and_its_answer(self):
+        def errors(slow=None, **kw):
+            s = copy.deepcopy(W.STORY)
+            s["hook"].update(kw)
+            if slow:
+                s["shots"][2]["t"] = slow
+            return " ".join(C.story_errors(agent.check(s, C.STORY), CFG, []))
+        self.assertEqual(errors(), "")
+        self.assertIn("by second 4.5", errors(slow=6))
+        self.assertIn("question mark", errors(question="She keeps a key that never fits."))
+        for name in ("keys", "turn", "nowhere"):                    # inside the hook, not before the turn, no such shot
+            self.assertIn("`tease`", errors(tease=name))
+        for name in ("street", "nowhere"):
+            self.assertIn("`answer`", errors(answer=name))
+        self.assertEqual(errors(answer="end"), "")
+        none = {x: v for x, v in W.STORY.items() if x != "hook"}
+        self.assertRaises(Exception, agent.check, none, C.STORY)    # a new story cannot leave it out
+
     def errors(self, story, slot="low_male"):
         return C.song_errors(story, CFG, slot)
 
@@ -366,7 +385,14 @@ class Way(T.Studio):
         story = {x: v for x, v in W.STORY.items() if x != "song"}
         (self.t / "studio.json").write_text(json.dumps(self.settings))
         k = pipe.kit(self.st, self.t / "k")
-        self.assertEqual(pipe.trusted_story(self.st, {"num": 1}, k, story), [])
+        self.assertEqual(pipe.trusted_story(self.st, {"num": 1, "step": "filmed"}, k, story), [])
+
+    def test_films_from_before_there_were_hooks(self):
+        story = {x: v for x, v in W.STORY.items() if x != "hook"}
+        (self.t / "studio.json").write_text(json.dumps(self.settings))
+        k = pipe.kit(self.st, self.t / "k")
+        self.assertEqual(pipe.trusted_story(self.st, {"num": 1, "step": "filmed"}, k, story), [])       # its title or caption may still be replaced
+        self.assertRaises(Exception, pipe.trusted_story, self.st, {"num": 1, "step": "reserved"}, k, story)
 
 
 # the tests of the parent class run where they belong
