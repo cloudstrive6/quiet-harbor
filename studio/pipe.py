@@ -526,11 +526,26 @@ def bullets(rows):
     return "\n".join("- " + x for x in rows)
 
 
+STORY_CHOICE = """\n\nPer-video creative selection v1. Within the required format and channel rules, compare two ways to tell this
+specific story before drafting. Choose for the audience's starting knowledge, purpose, available evidence,
+runtime and payoff. Prefer comparable audience results when supplied. For example, compare a familiar habit
+with a hidden cost against a clue whose meaning changes. Match the chosen approach to a permitted hook frame.
+Keep it legible with the sound off. Combine the strongest compatible opening, cause and effect, pacing, visual
+action, sound and ending. Show the promise immediately, renew attention with meaningful new information and
+deliver the payoff when earned. Reject invented stakes, copied staging and filler. Check the choice against
+this material and fix weak beats. Keep the comparison internal and return only the required output."""
+
+SCENE_CHOICE = """\n\nPer-video creative selection v1. Preserve the locked script, timing, look and required output. Compare two
+original ways to stage the key change, such as a continuous action and an evidence cut. Use the clearest
+option for this audience and the available assets. Show cause before reaction, let the eye find the clue, and
+time movement and sound to the payoff. Apply relevant prior results if supplied. Keep the comparison internal."""
+
+
 @ai_job("write")
 def cmd_write(a, work, res):
     ctx, cfg = rj(work / "ctx.json"), rj(work / "config.json")
     md = lambda n: (work / n).read_text(encoding="utf-8")
-    base = (md("write.md") + "\n\n## Start from this idea\n" + ctx["topic"] + "\nKeep its truth; the scene may become your own. If that truth "
+    base = (md("write.md") + STORY_CHOICE + "\n\n## Start from this idea\n" + ctx["topic"] + "\nKeep its truth; the scene may become your own. If that truth "
             "is already told below, find a new one close to it.\n\n## Lessons from earlier films\n" + bullets(ctx["lessons"]) +
             "\n\n## Already told (never repeat a truth, an object or a title)\n" + bullets(f"{x['title']}: {x['truth']} Object: {x['object']}" for x in ctx["past"]) +
             "\n\n## The song\n" + (f"A singer is free for this film: {ctx['slot']}. Use the song only if this story suits one (see `song` above); otherwise voice none."
@@ -595,6 +610,7 @@ def cmd_build(a, work, res):
     film, score = work / "draw/videos/film", work / "music/videos" / f"{iid}.json"
     # read before the folder is lent: afterwards these names may be links to anything
     briefs = {n: (work / f"{n}.md").read_text(encoding="utf-8").replace("{id}", iid) + tail for n in ("scene", "score")}
+    briefs["scene"] += SCENE_CHOICE
 
     def ask(name, minutes):
         try:
