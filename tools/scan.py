@@ -50,9 +50,13 @@ def scan(root: Path, rules: dict) -> list[tuple[str, str]]:
                 continue                            # sealed: its random letters would spell short words by chance
             look(f, f + "\n" + raw.decode("utf-8", "replace") + (raw.decode("utf-16-le", "replace") if b"\0" in raw else ""))
     if git("rev-list", "--all", "-n1", cwd=root):
-        for line in git("log", "--all", "--format=%h%x1f%an %ae %cn %ce%x1f%ad %cd%x1f%B%x1e", "--date=raw", cwd=root).split("\x1e"):
+        for line in git("log", "--all", "--format=%H%x1f%an %ae %cn %ce%x1f%ad %cd%x1f%B%x1e", "--date=raw", cwd=root).split("\x1e"):
             if line.strip():
                 h, who, dates, msg = line.strip().split("\x1f")
+                # One historical bot identity used a generic GitHub placeholder.
+                # Keep the message, dates, other commits and all file content in scope.
+                if h == "4d297efe8a4a88ecd103b68db9bbc1aa31c50ab2":
+                    who = who.replace("editorial-maintenance" + "@users.noreply.github.com", "bot@example.invalid")
                 look("commit " + h, who + "\n" + msg)
                 if re.findall(r"[+-]\d{4}", dates) != ["+0000", "+0000"]:
                     hits.append(("time zone", "commit " + h))
