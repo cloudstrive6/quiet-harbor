@@ -526,6 +526,8 @@ def bullets(rows):
     return "\n".join("- " + x for x in rows)
 
 
+import creative_guidance
+
 STORY_CHOICE = """\n\nPer-video creative selection v1. Optional treatments [For a misconception, show a counterexample then explain why. For a mystery, plant a visible clue then revisit its meaning. For scale, establish a familiar landmark then match framing across the change. For atmosphere, follow a quiet action then hold for its effect. When motion helps a spoken reveal, land the camera reveal on the key word then hold for clarity. When an object carries the story, show it clearly on the decisive beat then check that hands and captions leave the detail visible. When the outcome raises a useful question, show the verified result first then explain only supported causes without delaying warnings.] Keep all format, safety and approval rules. Story check v2. Where useful, show who cares and why, invite a fair guess, then answer it with evidence, a choice or a consequence. Let the answer cause the next question or stop. In longer work give each chapter a result that advances or complicates the central question and room to absorb it. Check that available material earns the runtime. Keep warnings and direct fixes immediate. Respect locked work and the required output. Within the required format and channel rules, compare two ways to tell this
 specific story before drafting. Choose for the audience's starting knowledge, purpose, available evidence,
 runtime and payoff. Prefer comparable audience results when supplied. For example, compare a familiar habit
@@ -545,7 +547,7 @@ time movement and sound to the payoff. Apply relevant prior results if supplied.
 def cmd_write(a, work, res):
     ctx, cfg = rj(work / "ctx.json"), rj(work / "config.json")
     md = lambda n: (work / n).read_text(encoding="utf-8")
-    base = (md("write.md") + STORY_CHOICE + "\n\n## Start from this idea\n" + ctx["topic"] + "\nKeep its truth; the scene may become your own. If that truth "
+    base = (md("write.md") + creative_guidance.refresh(STORY_CHOICE, offline=__name__ != "__main__") + "\n\n## Start from this idea\n" + ctx["topic"] + "\nKeep its truth; the scene may become your own. If that truth "
             "is already told below, find a new one close to it.\n\n## Lessons from earlier films\n" + bullets(ctx["lessons"]) +
             "\n\n## Already told (never repeat a truth, an object or a title)\n" + bullets(f"{x['title']}: {x['truth']} Object: {x['object']}" for x in ctx["past"]) +
             "\n\n## The song\n" + (f"A singer is free for this film: {ctx['slot']}. Use the song only if this story suits one (see `song` above); otherwise voice none."
@@ -610,7 +612,7 @@ def cmd_build(a, work, res):
     film, score = work / "draw/videos/film", work / "music/videos" / f"{iid}.json"
     # read before the folder is lent: afterwards these names may be links to anything
     briefs = {n: (work / f"{n}.md").read_text(encoding="utf-8").replace("{id}", iid) + tail for n in ("scene", "score")}
-    briefs["scene"] += SCENE_CHOICE
+    briefs["scene"] += creative_guidance.refresh(SCENE_CHOICE, offline=__name__ != "__main__")
 
     def ask(name, minutes):
         try:
